@@ -89,3 +89,11 @@ function glow(m) {
   };
   m.customProgramCacheKey = () => 'przeswit' + !!a + (a?.channel | 0) + !!b + (b?.channel | 0); m.needsUpdate = true;
 }
+
+// Styczne do map normalnych dla siatki spoza GLB; bez nich render pomija taką mapę. negate: układ współrzędnych GLB (v w dół).
+let toolkit = null;
+export async function tangents(o, negate) {
+  const g = o.geometry; if (g.attributes.tangent || !g.attributes.uv || !g.attributes.normal) return;
+  toolkit ??= await import('three/addons/libs/mikktspace.module.js'); await toolkit.ready; const { computeMikkTSpaceTangents } = await import('three/addons/utils/BufferGeometryUtils.js');
+  const flat = g.index ? g.toNonIndexed() : g; if (flat !== g) g.groups.forEach(p => flat.groups.some(q => q.start === p.start) || flat.addGroup(p.start, p.count, p.materialIndex)); computeMikkTSpaceTangents(flat, toolkit, negate); o.geometry = flat;
+}

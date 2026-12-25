@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="pl"><head><meta charset="utf-8">
 <title>Przeglądarka 3D</title>
-<meta name="description" content="Przeglądarka plików 3D w oknie strony: otwiera STEP, FBX, GLB i 3MF z dysku, pozwala obracać model, odtwarzać animacje postaci z kośćmi i nadawać częściom materiały takie jak szkło, lustro czy stal. Tryb Render śledzi promienie światła i pokazuje prawdziwe odbicia i załamania. Duży widok 3D z panelem ustawień obok. Inaczej: 3D viewer, podgląd CAD, path tracer.">
+<meta name="description" content="Przeglądarka plików 3D w oknie strony: otwiera STEP, FBX, GLB, OBJ, 3MF i ZIP z dysku, pozwala obracać model, odtwarzać animacje postaci z kośćmi i nadawać częściom materiały takie jak szkło, lustro czy stal. Tryb Render śledzi promienie światła i pokazuje prawdziwe odbicia i załamania. Duży widok 3D z panelem ustawień obok. Inaczej: 3D viewer, podgląd CAD, path tracer.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -48,13 +48,14 @@
       <div id="mini"><button id="rtext" aria-label="Pokaż lub ukryj opcje renderu"></button><button id="stop">Stop</button><button id="rclean" aria-pressed="false" hidden>Odszum</button><button id="rsave" class="main" hidden>Zapisz</button><button id="lupa" aria-pressed="false">Lupa</button></div>
     </div>
     <i id="rline" hidden><b id="rfill"></b></i>
-    <div id="drop" hidden>Upuść plik STEP, FBX, GLB lub 3MF</div>
+    <div id="drop" hidden>Upuść plik STEP, FBX, GLB, OBJ, 3MF lub ZIP</div>
   </section>
   <aside id="panel"><div>
     <section data-t="plik">
       <h2 id="name">Wczytuję…</h2>
       <p id="info"></p><p id="note" hidden></p>
       <div class="row"><button id="own" hidden></button></div>
+      <div id="others-box" hidden><h2>Modele w tej paczce</h2><div class="row" id="others"></div></div>
       <div class="row" role="group" aria-label="Przykłady"><button data-ex="demo">Szkło i lustro</button><button data-ex="robot">Postać</button><button data-ex="step">Część STEP</button></div>
       <p class="dim">To przykłady. Swój plik otwórz przyciskiem u góry albo upuść na widok. Pliki zostają na Twoim urządzeniu. Scena zapisuje się sama w tej przeglądarce i wraca po ponownym otwarciu strony.</p>
       <div id="shelf" hidden><h2>Zapisane rendery</h2><ul></ul><p class="dim">Z wyłączonego już automatycznego zapisu. Nowe rendery tu nie trafiają.</p></div>

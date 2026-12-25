@@ -4,6 +4,7 @@ import { awake, isAwake } from './awake.js';
 import { Lens } from './lens.js';
 import { Glass } from './glass.js';
 import { weld } from './weld.js';
+import { unpack, modelsOf, assets, dress, toGlb, extOf, baseOf } from './pack.js';
 import { Parts, halves } from './parts.js';
 import { Noise, Grid } from './noise.js';
 import { Rescue } from './rescue.js';
@@ -328,44 +329,24 @@ async function stepObject(buf) {
 
 const plainImages = manager => parser => { parser.textureLoader = new THREE.TextureLoader(manager); return { name: 'plain-images' }; };
 let gltf;
-async function glbObject(buf) {
+async function glbObject(buf, extra) {
   const { checkGlb, finishGlb } = await import(here('gltf.js')), odd = checkGlb(buf);
   if (!gltf) {
     const [{ GLTFLoader }, { DRACOLoader }, { KTX2Loader }, { MeshoptDecoder }] = await Promise.all(['loaders/GLTFLoader.js', 'loaders/DRACOLoader.js', 'loaders/KTX2Loader.js', 'libs/meshopt_decoder.module.js'].map(p => import('three/addons/' + p)));
-    gltf = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath(here('lib/draco/'))).setKTX2Loader(new KTX2Loader().setTranscoderPath(here('lib/basis/')).detectSupport(renderer)).setMeshoptDecoder(MeshoptDecoder);
-    gltf.register(plainImages(gltf.manager));
+    gltf = new GLTFLoader(new THREE.LoadingManager()).setDRACOLoader(new DRACOLoader().setDecoderPath(here('lib/draco/'))).setKTX2Loader(new KTX2Loader().setTranscoderPath(here('lib/basis/')).detectSupport(renderer)).setMeshoptDecoder(MeshoptDecoder);
+    gltf.register(plainImages(gltf.manager)); gltf.manager.setURLModifier(u => gltf.pack && !/^(blob|data):/.test(u) ? gltf.pack.manager.resolveURL(u) : u);
   }
-  const g = await gltf.parseAsync(buf, ''), hints = await finishGlb(g);
+  const pack = gltf.pack = await assets(extra), g = await gltf.parseAsync(buf, ''), found = await dress(g.scene, pack, false), hints = await finishGlb(g); pack.free(); gltf.pack = null;
+  if (found.length) hints.push('Tekstury dopasowane po nazwie: ' + found.slice(0, 4).join(', ') + (found.length > 4 ? ' i inne' : '') + '.');
   if (odd.length) hints.unshift('Pominięte, nieznane rozszerzenia pliku: ' + odd.join(', ') + '.');
-  return { root: g.scene, clips: g.animations, hints };
+  return { root: g.scene, clips: g.animations, hints, missing: [...pack.missing] };
 }
 
 async function fbxObject(buf, extra) {
   const { FBXLoader } = await import('three/addons/loaders/FBXLoader.js');
-  const files = new Map(), missing = new Set(), manager = new THREE.LoadingManager();
-  for (const f of extra) {
-    let blob = f;
-    if (/\.tga$/i.test(f.name)) {
-      const { TGALoader } = await import('three/addons/loaders/TGALoader.js');
-      const t = new TGALoader().parse(await f.arrayBuffer()), c = document.createElement('canvas'); c.width = t.width; c.height = t.height;
-      c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(t.data), t.width, t.height), 0, 0); blob = await new Promise(r => c.toBlob(r));
-    }
-    files.set(f.name.toLowerCase(), URL.createObjectURL(blob));
-  }
-  manager.setURLModifier(u => {
-    if (/^(blob|data):/.test(u)) return u;
-    let n = u.split(/[\\/]/).pop(); try { n = decodeURIComponent(n); } catch { /* nazwa ze znakiem % */ }
-    const hit = files.get(n.toLowerCase()); if (hit) return hit;
-    missing.add(n); return 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==';
-  });
-  manager.addHandler(/\.tga$/i, new THREE.TextureLoader(manager));
-  let waiting = false; manager.onStart = () => { waiting = true; };
-  const done = new Promise(r => { manager.onLoad = r; });
-  const root = new FBXLoader(manager).parse(buf, '');
-  if (waiting) await Promise.race([done, new Promise(r => setTimeout(r, 20000))]);
-  files.forEach(u => URL.revokeObjectURL(u));
-  toPhysical(root);
-  return { root, clips: root.animations || [], missing: [...missing], unit: root.userData.unitScaleFactor || 1 };
+  const pack = await assets(extra), root = new FBXLoader(pack.manager).parse(buf, ''); await pack.wait();
+  toPhysical(root); const found = await dress(root, pack, true); pack.free();
+  return { root, clips: root.animations || [], missing: found.length ? [] : [...pack.missing], unit: root.userData.unitScaleFactor || 1 };
 }
 
 // FBX i 3MF opisują materiały po staremu (Phong); zamiana na fizyczne, żeby odbijały i załamywały światło
@@ -475,15 +456,27 @@ function clear() {
 }
 
 // keep: { file } plik użytkownika, { ex } przykład, { slot, layout } powrót do zapisanej sceny; bez keep scena nie jest zapamiętywana
+// Skany mają tekstury 8192 na 8192, a jedna zajmuje na karcie ponad 350 MB. Zmniejsza je, gdy razem nie mieszczą się w budżecie.
+function slim(meshes) {
+  const all = new Map(); for (const o of meshes) for (const m of [o.material].flat()) for (const t of Object.values(m)) if (t?.isTexture && !t.isCompressedTexture && !t.isDataTexture && t.image?.width) (all.get(t.source) || all.set(t.source, new Set()).get(t.source)).add(t);
+  const size = most => [...all.keys()].reduce((s, q) => { const { width: w, height: h } = q.data, k = Math.min(1, most / Math.max(w, h)); return s + w * h * k * k * 5.34; }, 0);
+  let most = Math.min(phone ? 4096 : 8192, renderer.capabilities.maxTextureSize); while (most > 1024 && size(most) > (phone ? 400e6 : 1000e6)) most /= 2;
+  for (const [q, set] of all) {
+    const d = q.data, k = most / Math.max(d.width, d.height);
+    if (k < 1) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(d.width * k)); c.height = Math.max(1, Math.round(d.height * k)); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(d, 0, 0, c.width, c.height); q.data = c; d.close?.(); q.needsUpdate = true; }
+    for (const t of set) { if (Math.max(q.data.width, q.data.height) > 1024 && t.minFilter === THREE.LinearFilter) { t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; } if (k < 1) t.needsUpdate = true; } // bez mniejszych kopii gęsta tekstura migocze z daleka
+  }
+}
 async function load(kind, name, read, extra = [], keep = null) {
   const id = ++loadId; say(kind === 'step' ? 'Przeliczam bryły STEP na siatkę. Duże złożenia mogą potrwać kilka minut…' : 'Wczytuję ' + name + '…');
   await tick();
   try {
     const buf = read ? await read() : null;
-    const got = await { step: stepObject, glb: glbObject, fbx: b => fbxObject(b, extra), '3mf': mfObject, demo: demoObject }[kind](buf);
+    const got = await { step: stepObject, glb: b => glbObject(b, extra), obj: async b => { const got = await (await import(here('obj.js'))).readObj(b, extra); got.root.traverse(o => { if (o.isMesh) for (const m of [o.material].flat()) if (m.userData.clear) m.thickness = depthOf(o); }); return got; }, fbx: b => fbxObject(b, extra), '3mf': mfObject, demo: demoObject }[kind](buf);
     if (id !== loadId) return;
     const meshes = []; got.root.traverse(o => { if (o.isMesh) meshes.push(o); });
     if (!meshes.length) throw new Error('W pliku nie ma żadnej siatki do pokazania.');
+    slim(meshes);
     clear(); say('');
     slot = null; show(kind, name, got, meshes);
     if (keep?.slot) { try { if (keep.layout) arrange(keep.layout); } catch (e) { console.warn(e); } slot = keep.slot; ownUi(); } else if (keep) remember(kind, name, buf, extra, keep.ex); else ownUi();
@@ -503,6 +496,7 @@ function wideColors(g) {
 }
 
 function show(kind, name, got, meshes) {
+  $('others-box').hidden = true;
   const bones = new Set(); let tris = 0, guessed = 0;
   got.root.traverse(o => { if (o.isBone) bones.add(o); });
   for (const m of meshes) {
@@ -512,7 +506,7 @@ function show(kind, name, got, meshes) {
     if (m.isSkinnedMesh) m.frustumCulled = false;
     for (const x of [m.material].flat()) if (x.userData.perMetre) x.thickness = depthOf(m);
     let k = m.userData.start?.key;
-    if ((kind === 'step' && ![m.material].flat().some(x => x.transmission)) || ((kind === 'fbx' || kind === '3mf') && !first(m.material).transmission && !first(m.material).map && !first(m.material).userData.pbr)) { k = guess([m.name, m.parent?.name, ...[m.material].flat().map(x => x.name)].join(' ')); if (k) guessed++; }
+    if ((kind === 'step' && ![m.material].flat().some(x => x.transmission)) || ((kind === 'fbx' || kind === '3mf' || kind === 'obj') && !first(m.material).transmission && !first(m.material).map && !first(m.material).userData.pbr)) { k = guess([m.name, m.parent?.name, ...[m.material].flat().map(x => x.name)].join(' ')); if (k) guessed++; }
     if (k) setMat(m, m.userData.start || { key: k });
   }
   holder.scale.setScalar(1); holder.position.set(0, 0, 0); pivot.position.set(0, 0, 0); pivot.rotation.set(0, 0, 0);
@@ -526,11 +520,11 @@ function show(kind, name, got, meshes) {
   if (got.clips.length) { model.mixer = new THREE.AnimationMixer(got.root); model.mixer.addEventListener('finished', () => { model.playing = false; animUi(); }); }
 
   const f = n => n.toLocaleString('pl-PL', { maximumFractionDigits: n < 10 ? 2 : n < 100 ? 1 : 0 });
-  const k = kind === 'glb' ? 100 : got.unit || 1, u = kind === 'step' || kind === '3mf' ? 'mm' : 'cm';
+  const most = Math.max(size.x, size.y, size.z), k = kind === 'glb' ? 100 : kind === 'obj' ? (most < 5 ? 100 : 0.1) : got.unit || 1, u = kind === 'step' || kind === '3mf' ? 'mm' : 'cm';
   model.mm = k * (u === 'cm' ? 10 : 1) / s; // ile milimetrów ma jednostka sceny
   // barwa szkła i cieczy z 3MF: pochłanianie na metr przeliczone na jednostki sceny
   for (const m of new Set(meshes.flatMap(o => o.userData.orig))) { const a = m.userData.perMetre, top = a && Math.max(...a); if (top > 0) { m.attenuationDistance = 1000 / top / model.mm; m.attenuationColor.setRGB(...a.map(v => Math.exp(-v / top))); } }
-  model.vague = kind === 'demo' ? ' W przykładzie skala jest umowna.' : kind === 'fbx' && !got.root.userData.unitScaleFactor ? ' Plik nie podaje jednostki, więc przyjmuję centymetry.' : kind === 'glb' ? ' Przyjmuję metry, bo tak zapisuje GLB.' : '';
+  model.vague = kind === 'demo' ? ' W przykładzie skala jest umowna.' : kind === 'fbx' && !got.root.userData.unitScaleFactor ? ' Plik nie podaje jednostki, więc przyjmuję centymetry.' : kind === 'glb' ? ' Przyjmuję metry, bo tak zapisuje GLB.' : kind === 'obj' ? ' OBJ nie podaje jednostki, więc przyjmuję ' + (most < 5 ? 'metry' : 'milimetry') + '.' : '';
   $('name').textContent = name; paintGrid();
   $('info').textContent = [kind !== 'demo' && [size.x, size.y, size.z].map(v => f(v * k)).join(' × ') + ' ' + u, 'elementy: ' + meshes.length, 'trójkąty: ' + f(Math.round(tris)), bones.size && 'kości: ' + bones.size, got.clips.length && 'animacje: ' + got.clips.length].filter(Boolean).join(', ');
   // GLB podaje pochłanianie szkła i zasięg lamp w metrach, a model jest pomniejszony lub powiększony do wielkości sceny
@@ -540,7 +534,7 @@ function show(kind, name, got, meshes) {
   if (guessed) notes.push('Szkło, lustro lub stal rozpoznane po nazwie: ' + guessed + '. Możesz to zmienić niżej.');
   else if (got.pbr) notes.push((meshes.some(m => first(m.material).userData.perMetre) ? 'Szkło i ciecze' : 'Metaliczność i chropowatość') + ' wczytane z pliku.');
   else if (kind === 'step' || kind === '3mf') notes.push((kind === 'step' ? 'STEP' : '3MF') + ' zapisuje kolory, ale nie to, co jest szkłem, a co lustrem. Kliknij część i wybierz materiał.');
-  if (got.missing?.length) notes.push('Brakuje tekstur: ' + got.missing.slice(0, 5).join(', ') + (got.missing.length > 5 ? ' i innych' : '') + '. Zaznacz je razem z plikiem FBX przy otwieraniu.');
+  if (got.missing?.length) notes.push('Brakuje tekstur: ' + got.missing.slice(0, 5).join(', ') + (got.missing.length > 5 ? ' i innych' : '') + '. Zaznacz je razem z modelem przy otwieraniu albo spakuj wszystko do jednego ZIP.');
   $('note').textContent = notes.join(' '); $('note').hidden = !notes.length;
 
   $('edges').checked = kind === 'step' && tris < 6e5; $('wire').checked = $('gizmo').checked = $('bones').checked = false; $('find').value = '';
@@ -837,7 +831,7 @@ async function startTracer(id, keep, settled) {
   try {
     if (!tracer) {
       const { WebGLPathTracer } = await import('three-gpu-pathtracer');
-      tracer = new WebGLPathTracer(renderer); tracer.dynamicLowRes = true; tracer.lowResScale = 0.3; tracer.filterGlossyFactor = 0.4; tracer.minSamples = 1; tracer.fadeDuration = 0; tracer.renderDelay = 60;
+      tracer = new WebGLPathTracer(renderer); tracer.dynamicLowRes = true; tracer.lowResScale = 0.3; tracer.filterGlossyFactor = 0.4; tracer.minSamples = 1; tracer.textureBudget = phone ? 135e6 : 400e6; tracer.fadeDuration = 0; tracer.renderDelay = 60;
       const raster = tracer.rasterizeSceneCallback; tracer.rasterizeSceneCallback = (s, c) => { if (viewFreed) reflect(); raster(s, c); };
       tracer._pathTracer.material.plain = simple; tracer._pathTracer.material.shorter = /Direct3D/.test(cardName()); /* w Windows program kompiluje się najdłużej, więc bez dodatkowej ścieżki cieni */ Object.assign(tracer._pathTracer.material, { fastShadows: true }); // tylko przyspieszenie, które nie zmienia obrazu: cień do pierwszej przeszkody
       const { Denoiser } = await import(here('denoise.js')), plain = tracer.renderToCanvasCallback; denoiser = new Denoiser(renderer); noise = new Noise(renderer, tracer._pathTracer); const { Bloom } = await import(here('bloom.js')); bloom = new Bloom(renderer); plainDraw = map => { const q = tracer._quad; q.material.opacity = 1; q.material.map = map; plain(tracer.target, renderer, q); };
@@ -1307,12 +1301,19 @@ function resize() {
 const sizes = new ResizeObserver(() => { resize(); pickUi(); }); sizes.observe($('stage'));
 
 /* ---------- pliki ---------- */
-function openFiles(list) {
-  const files = [...list]; if (!files.length) return;
-  const main = files.find(f => /\.(glb|fbx|stp|step|3mf)$/i.test(f.name));
-  if (!main) return say(/\.gltf$/i.test(files[0].name) ? 'Plik GLTF ma dane w osobnych plikach. Zapisz model jako GLB i otwórz ponownie.' : 'Tego formatu nie otworzę. Wybierz STEP, STP, FBX, GLB lub 3MF.');
-  const ext = main.name.split('.').pop().toLowerCase();
-  load(['glb', 'fbx', '3mf'].includes(ext) ? ext : 'step', main.name, () => main.arrayBuffer(), files.filter(f => f !== main), { file: true });
+async function openFiles(list) {
+  let files = [...list]; if (!files.length) return; const zip = files.find(f => extOf(f.name) === 'zip'), id = loadId;
+  if (zip) { say('Rozpakowuję ' + zip.name + '…'); await tick(); try { files = await unpack(files); } catch (e) { return say('Nie udało się otworzyć „' + zip.name + '”. ' + (e.message || e)); } if (id !== loadId) return; }
+  const all = modelsOf(files); if (!all.length) return say(zip ? 'W tym pliku ZIP nie ma modelu, który potrafię otworzyć. Szukam STEP, STP, FBX, GLB, GLTF, OBJ lub 3MF.' : 'Tego formatu nie otworzę. Wybierz STEP, STP, FBX, GLB, GLTF, OBJ, 3MF albo ZIP z takim plikiem.');
+  return openOne(all[0], files, all, zip);
+}
+async function openOne(main, files, all, zip) {
+  const ext = extOf(main.name), extra = files.filter(f => !all.includes(f)), kind = ext === 'gltf' ? 'glb' : ['glb', 'fbx', '3mf', 'obj'].includes(ext) ? ext : 'step', name = zip ? zip.name + ' › ' + baseOf(main.name) : baseOf(main.name);
+  const ok = await load(kind, name, () => ext === 'gltf' ? toGlb(main, extra) : main.arrayBuffer(), extra, { file: true });
+  if (ok && all.length > 1) { // w paczce jest kilka modeli: na ekranie jest pierwszy, pozostałe czekają pod przyciskami
+    const box = $('others'); box.replaceChildren(...all.slice(0, 12).map(f => { const b = document.createElement('button'); b.textContent = baseOf(f.name); b.disabled = f === main; b.onclick = () => openOne(f, files, all, zip); return b; })); $('others-box').hidden = false;
+  }
+  return ok;
 }
 // strona nie może serwować .glb ani .stp, więc przykłady leżą jako tekst
 const sample = (p, b64) => async () => { const r = await fetch(here(p)); if (!r.ok) throw new Error('Przykład się nie pobrał.'); return b64 ? Uint8Array.from(atob(await r.text()), c => c.charCodeAt(0)).buffer : r.arrayBuffer(); };
