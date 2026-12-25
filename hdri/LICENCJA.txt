@@ -1,0 +1,5 @@
+Wnętrza HDRI pochodzą z Poly Haven (polyhaven.com), licencja CC0 (domena publiczna).
+pokoj: Lebombo; sala: Dancing Hall; magazyn: Empty Warehouse 01; fotostudio: Studio Small 03; salon: Brown Photostudio 04;
+lazienka: Modern Bathroom; pusty: Small Empty Room 1; biuro: Unfinished Office; garaz: Skylit Garage; palac: Mirrored Hall;
+kruzganek: Solitude Interior; softboxy: Monochrome Studio 02.
+Zmiany: wyrównany balans bieli, nasycenie zmniejszone o 30%, wspólna jasność.
