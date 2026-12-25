@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="pl"><head><meta charset="utf-8">
+<title>Przeglądarka 3D</title>
+<meta name="description" content="Przeglądarka plików 3D w oknie strony: otwiera STEP, FBX, GLB i 3MF z dysku, pozwala obracać model, odtwarzać animacje postaci z kośćmi i nadawać częściom materiały takie jak szkło, lustro czy stal. Tryb Render śledzi promienie światła i pokazuje prawdziwe odbicia i załamania. Duży widok 3D z panelem ustawień obok. Inaczej: 3D viewer, podgląd CAD, path tracer.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./lib/three.module.js","three/addons/":"./lib/addons/","three/examples/jsm/":"./lib/addons/","three-mesh-bvh":"./lib/three-mesh-bvh.js","three-gpu-pathtracer":"./lib/three-gpu-pathtracer.js"}}</script>
+</head><body>
+<header>
+  <h1>Przeglądarka 3D</h1>
+  <button id="open" class="main">Otwórz plik</button>
+  <input id="file" type="file" multiple hidden>
+  <div class="seg" role="group" aria-label="Tryb widoku">
+    <button id="m-live" aria-pressed="true">Podgląd</button><button id="m-render" aria-pressed="false">Render</button>
+  </div>
+  <button id="save" hidden>Zapisz obraz</button>
+</header>
+<main>
+  <section id="stage" aria-label="Widok 3D">
+    <canvas id="view" tabindex="0" aria-label="Model 3D. Przeciągnij, aby obrócić."></canvas><canvas id="sheet" hidden aria-hidden="true"></canvas>
+    <div class="views" role="group" aria-label="Ustawienie kamery">
+      <button data-v="iso">Skos</button><button data-v="front">Przód</button><button data-v="side">Bok</button><button data-v="top">Góra</button><button id="fit">Dopasuj</button>
+    </div>
+    <div id="aim" hidden></div>
+    <p id="msg" role="status"></p>
+    <div class="dock">
+    <div id="anim" hidden>
+      <button id="play" class="main">Pauza</button>
+      <select id="clip" aria-label="Animacja"></select>
+      <input id="seek" type="range" min="0" max="1" step="0.001" value="0" aria-label="Pozycja w animacji">
+      <span id="time"></span>
+      <select id="speed" aria-label="Szybkość"><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+      <label class="ck"><input id="loop" type="checkbox" checked>Pętla</label>
+    </div>
+    </div>
+    <div id="mark" hidden></div><div id="tile" hidden></div>
+    <div id="pick" hidden></div><div id="pickbar" hidden><span>Przesuń kwadrat na fragment do testu</span><button id="pick-no">Anuluj</button><button id="pick-ok" class="main">OK</button><label>Bok <input id="pick-r" type="range" min="32" max="480" step="16" value="96" aria-label="Bok kwadratu"><input id="pick-s" type="number" inputmode="numeric" min="32" max="480" value="96" aria-label="Bok kwadratu w pikselach"> px</label></div>
+    <div id="loupe" hidden><canvas id="loupe-c"></canvas><button id="loupe-x" aria-label="Zmień powiększenie lupy">×5</button></div>
+    <div id="rtop" hidden><button id="back" class="main">Wróć</button><button id="opts">Opcje</button></div>
+    <div id="rdock" hidden>
+      <div id="rbar">
+        <div class="row"><button id="unlock" aria-pressed="false">Zmień ujęcie</button><button id="again">Ustawienia</button></div>
+        <label class="ck"><input id="clean" type="checkbox" checked>Odszumianie</label>
+        <label class="ck"><input id="turbo" type="checkbox">Turbo</label>
+        <label class="fld">Bloom, siła <span class="turn"><input id="bloom" type="range" min="0" max="100" step="1" value="0"><output id="bloom-out" for="bloom">0%</output></span></label><div id="bloom-more" hidden><label class="fld">Wielkość <span class="turn"><input id="bsize" type="range" min="5" max="100" step="1" value="30"><output id="bsize-out" for="bsize">30%</output></span></label><label class="fld">Próg jasności <span class="turn"><input id="bedge" type="range" min="0" max="100" step="1" value="50"><output id="bedge-out" for="bedge">50%</output></span></label></div>
+      </div>
+      <div id="mini"><button id="rtext" aria-label="Pokaż lub ukryj opcje renderu"></button><button id="stop">Stop</button><button id="rclean" aria-pressed="false" hidden>Odszum</button><button id="rsave" class="main" hidden>Zapisz</button><button id="lupa" aria-pressed="false">Lupa</button></div>
+    </div>
+    <i id="rline" hidden><b id="rfill"></b></i>
+    <div id="drop" hidden>Upuść plik STEP, FBX, GLB lub 3MF</div>
+  </section>
+  <aside id="panel"><div>
+    <section data-t="plik">
+      <h2 id="name">Wczytuję…</h2>
+      <p id="info"></p><p id="note" hidden></p>
+      <div class="row"><button id="own" hidden></button></div>
+      <div class="row" role="group" aria-label="Przykłady"><button data-ex="demo">Szkło i lustro</button><button data-ex="robot">Postać</button><button data-ex="step">Część STEP</button></div>
+      <p class="dim">To przykłady. Swój plik otwórz przyciskiem u góry albo upuść na widok. Pliki zostają na Twoim urządzeniu. Scena zapisuje się sama w tej przeglądarce i wraca po ponownym otwarciu strony.</p>
+      <div id="shelf" hidden><h2>Zapisane rendery</h2><ul></ul><p class="dim">Z wyłączonego już automatycznego zapisu. Nowe rendery tu nie trafiają.</p></div>
+    </section>
+    <section data-t="mat">
+      <h2>Materiał</h2>
+      <p id="target" class="dim"></p>
+      <label class="fld">Zastosuj do <select id="scope"><option value="one">ten element</option><option value="same">ten sam materiał</option><option value="all">cały model</option></select></label>
+      <div id="mats" role="group" aria-label="Materiały"></div>
+      <label class="fld" id="f-color">Kolor <input id="color" type="color" value="#ffffff"></label>
+      <label class="fld" id="f-rough">Chropowatość <input id="rough" type="range" min="0" max="1" step="0.01"></label>
+      <label class="fld" id="f-ior">Załamanie światła <input id="ior" type="range" min="1" max="2.4" step="0.01"></label>
+      <button id="undo" disabled>Cofnij zmianę</button>
+    </section>
+    <section data-t="kam">
+      <h2>Kamera</h2>
+      <div class="row narrow" role="group" aria-label="Widok"><button data-v="iso">Skos</button><button data-v="front">Przód</button><button data-v="side">Bok</button><button data-v="top">Góra</button><button data-v="">Dopasuj</button></div>
+      <label class="fld">Proporcje obrazu <select id="s-ratio"><option value="view">jak podgląd</option><option value="screen">jak ekran</option><option>1:1</option><option>4:3</option><option>3:4</option><option>3:2</option><option>2:3</option><option>16:9</option><option>9:16</option><option>21:9</option><option value="own">własne</option></select></label>
+      <div class="fld" id="s-own" hidden><span>Szerokość : wysokość</span><span class="pair"><input id="s-rw" type="number" inputmode="decimal" min="0.1" step="any" value="5" aria-label="Szerokość"> : <input id="s-rh" type="number" inputmode="decimal" min="0.1" step="any" value="4" aria-label="Wysokość"></span></div>
+      <label class="fld">Ogniskowa <output id="lens-out"></output></label>
+      <input id="lens" type="range" min="12" max="200" step="1" value="35" aria-label="Ogniskowa w milimetrach">
+      <div class="row" id="lenses" role="group" aria-label="Typowe ogniskowe"></div>
+      <label class="ck"><input id="keep" type="checkbox" checked>Zachowaj wielkość obiektu</label>
+      <p class="dim">Krótka ogniskowa daje szeroki kąt i mocną perspektywę, długa ją spłaszcza. Wartości jak dla pełnej klatki.</p>
+      <label class="ck"><input id="calm" type="checkbox">Cienie tylko na nieruchomym obrazie</label>
+      <p class="dim">Włącz, jeśli podgląd przycina. Cienie znikną w czasie przesuwania i wrócą, gdy obraz się zatrzyma.</p>
+    </section>
+    <section data-t="scena">
+      <h2>Scena</h2>
+      <div class="fld"><span id="env-l">Oświetlenie</span><button type="button" id="env-open" aria-haspopup="dialog" aria-labelledby="env-l env-name"><i class="balls"></i><span id="env-name">studio</span></button><select id="env" hidden><option value="studio">studio</option><option value="day">dzień, słońce</option><option value="dark">ciemne studio</option><optgroup label="Wnętrza HDRI"><option value="pokoj">jasny pokój</option><option value="salon">biały salon</option><option value="pusty">pusty pokój</option><option value="biuro">puste biuro</option><option value="lazienka">łazienka</option><option value="sala">duża sala</option><option value="palac">stary pałac</option><option value="kruzganek">krużganek</option><option value="magazyn">magazyn</option><option value="garaz">garaż</option><option value="fotostudio">fotostudio</option><option value="softboxy">softboxy</option></optgroup></select></div>
+      <label class="fld">Obrót światła <span class="turn"><input id="turn" type="range" min="-180" max="180" step="1" value="0"><output id="turn-out" for="turn">0°</output></span></label>
+      <label class="fld">Jasność światła <span class="turn"><input id="glow" type="range" min="-3" max="3" step="0.1" value="0"><output id="glow-out" for="glow">100%</output></span></label>
+      <label class="fld">Podłoże <select id="floor"><option value="grid">kratka</option><option value="scale">kratka ze skalą</option><option value="studio">tło studyjne</option><option value="none">brak</option></select></label>
+      <label class="fld" id="l-fade">Zanikanie brzegu <span class="turn"><input id="ffade" type="range" min="0" max="100" step="1" value="60"><output id="ffade-out" for="ffade">60%</output></span></label>
+      <label class="fld" id="l-refl">Odbicie <span class="turn"><input id="frefl" type="range" min="0" max="100" step="1" value="10"><output id="frefl-out" for="frefl">10%</output></span></label>
+      <label class="fld" id="l-mat">Matowość <span class="turn"><input id="fmat" type="range" min="0" max="100" step="1" value="80"><output id="fmat-out" for="fmat">80%</output></span></label>
+      <div id="f-studio" hidden>
+      <label class="fld">Kolor tła <input id="st-color" type="color" value="#868b93"></label>
+      <label class="fld">Światło na tle <span class="turn"><input id="st-power" type="range" min="0" max="100" step="1" value="35"><output id="st-power-out" for="st-power">35%</output></span></label>
+      <label class="fld">Kolor światła <input id="st-light" type="color" value="#fff1e0"></label>
+      </div>
+      <div id="f-more">
+      <div id="l-zero" hidden><p>Zero skali: <b id="zero-name"></b></p><div id="zero-box"><span>tył</span><div id="f-zero" role="group" aria-label="Punkt zera skali, rzut podstawy z góry"></div><span>przód</span></div></div>
+      <label class="ck"><input id="f-auto" type="checkbox" checked>Skala kratki automatycznie</label>
+      <label class="fld" id="l-step" hidden>Oczko kratki (mm) <input id="f-step" type="number" inputmode="decimal" min="0.001" step="any"></label>
+      <p class="dim" id="f-scale"></p>
+      <label class="fld">Kolor jaśniejszy <input id="f-light" type="color"></label>
+      <label class="fld">Kolor ciemniejszy <input id="f-dark" type="color"></label>
+      <div class="row"><button id="f-reset" hidden>Przywróć kolory kratki</button></div>
+      <label class="fld">Kolor HDRI <span class="turn"><input id="ftint" type="range" min="0" max="200" step="5" value="100"><output id="ftint-out" for="ftint">100%</output></span></label>
+      </div>
+      <label class="ck"><input id="bg" type="checkbox">Pokaż otoczenie w tle</label>
+      <label class="ck"><input id="edges" type="checkbox">Krawędzie</label>
+      <label class="ck"><input id="wire" type="checkbox">Siatka</label>
+      <label class="ck" id="l-bones"><input id="bones" type="checkbox">Szkielet (kości)</label>
+    </section>
+    <section data-t="kam">
+      <h2>Punkt ostrości i rozmycie tła</h2>
+      <label class="fld">Rozmycie <output id="blur-out">0%</output></label>
+      <input id="blur" type="range" min="0" max="100" step="1" value="0" aria-label="Siła rozmycia poza punktem ostrości">
+      <div class="row"><button id="aim-btn" aria-pressed="false">Wskaż punkt ostrości</button></div>
+      <p class="dim" id="aim-note">Kółko pokazuje punkt ostrości, a pomarańczowy kolor przy ustawianiu wszystko, co będzie ostre. Render wyjdzie z ostrością w tym samym miejscu.</p>
+    </section>
+    <section data-t="el">
+      <h2>Obrót obiektu</h2>
+      <div class="row"><button data-r="x">X 90°</button><button data-r="y">Y 90°</button><button data-r="z">Z 90°</button><button id="r0">Wyzeruj</button><button id="rback" disabled>Cofnij obrót</button></div>
+      <label class="ck"><input id="gizmo" type="checkbox">Pokaż pierścienie do obracania</label>
+      <label class="ck"><input id="fall" type="checkbox">Grawitacja</label>
+      <p class="dim">Po każdym obrocie obiekt opada na podłogę i kładzie się na swoich punktach podparcia, nawet jeśli musi się przewrócić.</p>
+    </section>
+    <section data-t="el">
+      <h2>Elementy</h2>
+      <input id="find" type="search" placeholder="Szukaj po nazwie" aria-label="Szukaj elementu">
+      <ul id="parts"></ul><p id="more" class="dim"></p>
+      <button id="showall">Pokaż ukryte</button>
+    </section>
+  </div></aside>
+  <nav id="tabs" aria-label="Opcje"><button data-tab="plik">Plik</button><button data-tab="mat">Materiał</button><button data-tab="kam">Kamera</button><button data-tab="scena">Scena</button><button data-tab="el">Elementy</button></nav>
+</main>
+<dialog id="lights" aria-labelledby="lights-h">
+  <div class="top"><h2 id="lights-h">Oświetlenie</h2><button type="button" id="lights-x">Zamknij</button></div>
+  <p class="dim">Kulki od lewej: lustro, szkło, matowe lustro.</p>
+  <div id="lights-list"></div>
+</dialog>
+<dialog id="setup" aria-labelledby="setup-h"><form id="setup-f" novalidate>
+  <h2 id="setup-h">Ustawienia renderu</h2>
+  <label class="fld">Dłuższy bok (px) <input id="s-long" type="number" inputmode="numeric" min="64" step="1"></label>
+  <div class="row" id="s-sizes" role="group" aria-label="Gotowe rozmiary dłuższego boku"></div>
+  <p id="s-blur" class="dim" data-to="blur"></p>
+  <p id="s-out"><b id="s-size"></b> <span id="s-from" class="dim" data-to="s-ratio"></span> <span id="s-warn"></span></p>
+  <label class="fld">Jakość <select id="s-q"><option value="0">szkic</option><option value="1">dobra</option><option value="2">wysoka</option><option value="own">własna</option></select></label>
+  <label class="fld">Liczba próbek <input id="s-n" type="number" inputmode="numeric" min="1" max="5000" step="1"></label>
+  <label class="ck"><input id="s-inf" type="checkbox">Bez limitu próbek, zatrzymam sam</label>
+  <label class="ck"><input id="s-noise" type="checkbox">Licz do zadanego poziomu szumu</label>
+  <div id="s-noise-more" hidden>
+    <label class="fld">Poziom szumu (%) <input id="s-level" type="number" inputmode="decimal" min="0.1" max="50" step="any" value="3"></label>
+    <label class="fld">Kafelek pomiaru <select id="s-block"><option value="8">8 × 8 px</option><option value="16" selected>16 × 16 px</option><option value="32">32 × 32 px</option><option value="64">64 × 64 px</option></select></label>
+    <div class="row"><button type="button" id="s-find">Znajdź poziom na fragmencie</button><button type="button" id="s-try">Sprawdź ten poziom</button></div>
+    <p class="dim">Kafelek, w którym szum spadnie do tego poziomu, nie jest dalej liczony. Mniej procent to czystszy obraz i dłuższe liczenie. Liczba próbek jest wtedy górną granicą. <span id="s-kill"></span></p>
+  </div>
+  <label class="ck"><input id="s-tile" type="checkbox">Renderuj kafelek po kafelku</label>
+  <div id="s-tile-more" hidden>
+    <label class="fld">Bok kafelka (px) <input id="s-tsize" type="number" inputmode="numeric" min="32" step="1" value="256"></label>
+    <p class="dim" id="s-tnote"></p>
+    <label class="fld">Kolejność <select id="s-order"><option value="mid">od środka</option><option value="down">z góry na dół</option><option value="right">od lewej do prawej</option><option value="random">losowa</option></select></label>
+    <p class="dim">Każdy kafelek liczy się do końca, zanim ruszy następny. Do tego czasu w pozostałych miejscach widać podgląd.</p>
+  </div>
+  <label class="fld">Odbicia światła <input id="s-b" type="number" inputmode="numeric" min="1" max="32" step="1"></label>
+  <p class="dim">Więcej próbek to mniej szumu, ale dłuższe liczenie. Przy szkle i lustrach ustaw co najmniej 4 odbicia.</p>
+  <label class="ck"><input id="s-clean" type="checkbox" checked>Odszumianie</label>
+  <label class="fld">Bloom, siła <span class="turn"><input id="s-bloom" type="range" min="0" max="100" step="1" value="0"><output id="s-bloom-out" for="s-bloom">0%</output></span></label><div id="s-bloom-more" hidden><label class="fld">Wielkość <span class="turn"><input id="s-bsize" type="range" min="5" max="100" step="1" value="30"><output id="s-bsize-out" for="s-bsize">30%</output></span></label><label class="fld">Próg jasności <span class="turn"><input id="s-bedge" type="range" min="0" max="100" step="1" value="50"><output id="s-bedge-out" for="s-bedge">50%</output></span></label><p class="dim">Wielkość to część krótszego boku obrazu. Próg: 0% świeci wszystko, 50% miejsca jaśniejsze niż biel, 100% tylko najmocniejsze lampy.</p></div>
+  <label class="ck"><input id="s-smooth" type="checkbox">Płynny telefon, render wolniejszy</label>
+  <label class="ck"><input id="s-turbo" type="checkbox">Turbo, pełna moc karty</label>
+  <p class="dim">W turbo telefon się grzeje i szybciej zużywa baterię, a strona może przycinać.</p>
+  <div class="row end"><button type="button" id="s-cancel">Anuluj</button><button type="submit" class="main" id="s-ok">OK, renderuj</button></div>
+</form></dialog>
+<script type="module" src="app.js"></script>
+</body></html>
