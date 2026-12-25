@@ -299,16 +299,22 @@ async function stepObject(buf) {
   const r = await new Promise((ok, no) => { w.onmessage = e => ok(e.data); w.onerror = e => no(new Error(e.message || 'Moduł STEP nie wystartował.')); w.postMessage({ file: buf, wasm }, [wasm]); }).finally(() => { w.terminate(); URL.revokeObjectURL(url); });
   if (r.error) throw new Error(r.error);
   const mats = new Map();
-  const mat = c => { const k = c ? c.join() : ''; if (!mats.has(k)) mats.set(k, new THREE.MeshPhysicalMaterial({ color: c ? new THREE.Color().setRGB(...c, THREE.SRGBColorSpace) : '#b4b9bf', roughness: 0.42, metalness: 0.15, side: THREE.DoubleSide })); return mats.get(k); };
+  // OpenCascade oddaje kolory liniowo; przezroczystość odczytuje step-worker.js. Przezroczysta ściana bryły (thin) nie załamuje światła.
+  const mat = (c, alpha = 1, thin = null) => {
+    const clear = alpha < 0.9, k = (c ? c.join() : '') + (clear ? '|' + (thin ? 'ściana' : thickOf) : ''); if (mats.has(k)) return mats.get(k);
+    const m = new THREE.MeshPhysicalMaterial({ color: c ? new THREE.Color().setRGB(...c) : '#b4b9bf', roughness: 0.42, metalness: 0.15, side: THREE.DoubleSide });
+    if (clear) Object.assign(m, { roughness: 0.05, metalness: 0, transmission: 1, ior: 1.5, thickness: thin ? 0 : thickOf, side: thin ? THREE.DoubleSide : THREE.FrontSide }); mats.set(k, m); return m;
+  };
+  let thickOf = 0;
   const make = (m, label) => {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3)); g.setIndex(new THREE.BufferAttribute(m.idx, 1));
     if (m.nor) g.setAttribute('normal', new THREE.BufferAttribute(m.nor, 3)); else g.computeVertexNormals();
-    let material = mat(m.color);
-    if (m.faces?.some(f => f.color && f.color.join() !== (m.color || []).join())) { // kolory pojedynczych ścian
+    thickOf = depthOf({ geometry: g }); let material = mat(m.color, m.alpha);
+    if (m.faces?.some(f => f.color && (f.color.join() !== (m.color || []).join() || (f.alpha ?? 1) !== (m.alpha ?? 1)))) { // kolory pojedynczych ścian
       const list = []; let last = null;
       for (const f of m.faces) {
-        const mm = mat(f.color || m.color); let i = list.indexOf(mm); if (i < 0) i = list.push(mm) - 1;
+        const mm = f.color ? mat(f.color, f.alpha, true) : mat(m.color, m.alpha); let i = list.indexOf(mm); if (i < 0) i = list.push(mm) - 1;
         const s = f.first * 3, n = (f.last - f.first + 1) * 3;
         if (last && last.materialIndex === i && last.start + last.count === s) last.count += n; else { g.addGroup(s, n, i); last = g.groups.at(-1); }
       }
@@ -395,6 +401,35 @@ function list3mf(root) {
   return pbr;
 }
 
+// Przezroczystość i maski w 3MF: przezroczysty kolor to szkło albo ciecz, kanał alfa tekstury wycina kształt, a zupełnie
+// przezroczyste trójkąty służą tylko za tło i znikają.
+function clear3mf(root, mm) {
+  const all = []; root.updateMatrixWorld(true); root.traverse(o => { if (o.isMesh) all.push(o); });
+  const box = o => new THREE.Box3().setFromObject(o), rgb = c => new THREE.Color().setStyle(c.slice(0, 7), THREE.SRGBColorSpace);
+  for (const o of all) {
+    const m = o.material; if (Array.isArray(m)) continue;
+    if (m.opacity === 0 && !m.map && all.some(x => x !== o && x.parent)) { o.removeFromParent(); continue; }
+    if (m.map && seeThrough(m.map.image)) { Object.assign(m, { transparent: true, alphaTest: 0.01 }); m.userData.mask = true; }
+    else if (m.isMeshStandardMaterial && !m.transmission && !m.map && m.opacity < 0.9 && m.metalness < 0.5) { // bryła bez pustego wnętrza z inną częścią w środku to butelka zapisana bez grubości ścianki
+      const b = box(o), s = b.getSize(new THREE.Vector3()), hollow = volumeOf(o) / (s.x * s.y * s.z) < 0.4, holds = all.some(x => x !== o && b.containsBox(box(x)));
+      o.material = new THREE.MeshPhysicalMaterial({ name: m.name, color: m.color, roughness: m.roughness, metalness: 0, transmission: 1, ior: 1.5, thickness: !hollow && holds ? 0 : depthOf(o) });
+    }
+    const a = m.userData.perMetre, top = a && Math.max(...a), c = m.userData.display;
+    if (top > 0 && c) { // pochłanianie tak słabe, że barwny płyn byłby jak woda: plik ma je w złej jednostce, więc barwa bierze się z koloru podglądu
+      const s = box(o).getSize(new THREE.Vector3()).toArray().sort((x, y) => x - y)[1] * mm / 1000, k = rgb(c).toArray(), shown = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+      if (Math.exp(-top * s) > 0.9 && Math.max(...shown) - Math.min(...shown) > 40) { m.userData.perMetre = k.map(v => -Math.log(Math.min(0.99, Math.max(0.01, v))) / s); console.info(`3MF: „${m.name}”: pochłanianie w pliku jest prawie zerowe, barwa z koloru podglądu ${c}`); }
+    }
+  }
+}
+function seeThrough(img) { // czy tekstura ma przezroczyste miejsca
+  if (!img?.width) return false; const k = document.createElement('canvas'), w = k.width = Math.min(256, img.width), h = k.height = Math.min(256, img.height), g = k.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data; for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true; return false;
+}
+function volumeOf(o) { // objętość bryły w jednostkach sceny
+  const p = o.geometry.attributes.position, ix = o.geometry.index, n = ix ? ix.count : p.count, [a, b, c] = [0, 1, 2].map(() => new THREE.Vector3()); let v = 0;
+  for (let i = 0; i < n; i += 3) { [a, b, c].forEach((x, j) => x.fromBufferAttribute(p, ix ? ix.getX(i + j) : i + j).applyMatrix4(o.matrixWorld)); v += a.dot(b.cross(c)) / 6; } return Math.abs(v);
+}
+
 async function mfObject(buf) {
   const [{ ThreeMFLoader }, { toCreasedNormals }, { unzipSync, strFromU8 }] = await Promise.all(['loaders/3MFLoader.js', 'utils/BufferGeometryUtils.js', 'libs/fflate.module.js'].map(p => import('three/addons/' + p)));
   const manager = new THREE.LoadingManager(); let waiting = false; manager.onStart = () => { waiting = true; };
@@ -412,8 +447,9 @@ async function mfObject(buf) {
     if (!geos.has(g)) { const n = (g.index || g.attributes.position).count / 3; let k; if (n < 4e5) k = toCreasedNormals(g, 0.5); else { k = g.index ? g.toNonIndexed() : g; k.computeVertexNormals(); } geos.set(g, weld(k)); }
     o.geometry = geos.get(g); for (const m of [o.material].flat()) m.flatShading = false;
   });
+  const mm = { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 }[unit] || 1; clear3mf(root, mm);
   const pbr = list3mf(root); toPhysical(root);
-  return { root, pbr, clips: [], unit: { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 }[unit] || 1 };
+  return { root, pbr, clips: [], unit: mm };
 }
 
 function demoObject() {
@@ -472,11 +508,11 @@ function show(kind, name, got, meshes) {
   for (const m of meshes) {
     tris += (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3 * (m.isInstancedMesh ? m.count : 1);
     wideColors(m.geometry);
-    m.receiveShadow = true; m.castShadow = !first(m.material).transmission; m.userData.orig = m.material; m.userData.set = null;
+    m.receiveShadow = true; m.castShadow = !first(m.material).transmission && !first(m.material).userData.mask; m.userData.orig = m.material; m.userData.set = null;
     if (m.isSkinnedMesh) m.frustumCulled = false;
     for (const x of [m.material].flat()) if (x.userData.perMetre) x.thickness = depthOf(m);
     let k = m.userData.start?.key;
-    if (kind === 'step' || ((kind === 'fbx' || kind === '3mf') && !first(m.material).transmission && !first(m.material).map && !first(m.material).userData.pbr)) { k = guess([m.name, m.parent?.name, ...[m.material].flat().map(x => x.name)].join(' ')); if (k) guessed++; }
+    if ((kind === 'step' && ![m.material].flat().some(x => x.transmission)) || ((kind === 'fbx' || kind === '3mf') && !first(m.material).transmission && !first(m.material).map && !first(m.material).userData.pbr)) { k = guess([m.name, m.parent?.name, ...[m.material].flat().map(x => x.name)].join(' ')); if (k) guessed++; }
     if (k) setMat(m, m.userData.start || { key: k });
   }
   holder.scale.setScalar(1); holder.position.set(0, 0, 0); pivot.position.set(0, 0, 0); pivot.rotation.set(0, 0, 0);
@@ -773,7 +809,11 @@ function loupe(on) { loupeOn = on; $('loupe').hidden = $('mark').hidden = !on; $
 let trial = false; // odszumianie włączone na próbę na zatrzymanym obrazie
 let stopped = false, canSave = false;
 function stop(on) { stopped = on; trial = false; if (!on) say(''); $('stop').textContent = on ? 'Wznów' : 'Stop'; dirty = 3; clearTimeout(sleepTimer); awake(true); if (on) sleepTimer = setTimeout(() => awake(false), 5 * 60e3); }
-function lockView(on) { locked = on; if (!on) loupe(false); setZoom(1, 0, 0); orbit.enabled = !rendering || !on; $('unlock').textContent = on ? 'Zmień ujęcie' : 'Zablokuj ujęcie'; $('unlock').setAttribute('aria-pressed', !on); }
+// Po ustawieniu nowego ujęcia w renderze blokada wraca sama, żeby palce znowu powiększały obraz, a nie obracały kamerę.
+let relock = 0; const locksOn = 'Ujęcie zablokowane. Palcami możesz znowu powiększać obraz.';
+orbit.addEventListener('start', () => clearTimeout(relock));
+orbit.addEventListener('end', () => { clearTimeout(relock); if (rendering && !locked) relock = setTimeout(() => { if (rendering && !locked) { lockView(true); shortly(locksOn); } }, 2500); });
+function lockView(on) { clearTimeout(relock); locked = on; if (!on) loupe(false); setZoom(1, 0, 0); orbit.enabled = !rendering || !on; $('unlock').textContent = on ? 'Zmień ujęcie' : 'Zablokuj ujęcie'; $('unlock').setAttribute('aria-pressed', !on); }
 const full = () => document.fullscreenElement;
 function screenMode(on) { // wołane od razu po kliknięciu, inaczej przeglądarka odmówi pełnego ekranu
   document.body.classList.toggle('rendering', on); clearTimeout(sleepTimer); awake(on);
@@ -1417,7 +1457,7 @@ $('loupe-x').onclick = () => { spot.mag = { 3: 5, 5: 10, 10: 3 }[spot.mag]; $('l
 $('opts').onclick = $('rtext').onclick = () => $('rbar').classList.contains('away') ? peek(8000) : $('rbar').classList.add('away');
 $('stop').onclick = () => probe ? endProbe(noise.grid?.level) : stop(!stopped);
 $('back').onclick = () => probe ? endProbe() : setMode(false);
-$('unlock').onclick = () => { lockView(!locked); peek(locked ? 1500 : 4000); };
+$('unlock').onclick = () => { lockView(!locked); if (!locked) shortly('Ustaw ujęcie. Zablokuje się samo chwilę po puszczeniu.'); peek(locked ? 1500 : 4000); };
 $('rbar').addEventListener('pointerdown', () => peek(8000));
 $('mats').onclick = e => { const b = e.target.closest('button'); if (b) assign(() => ({ key: b.dataset.m })); };
 $('color').oninput = e => assign(s => s ? { ...s, color: e.target.value } : undefined, 'color');
