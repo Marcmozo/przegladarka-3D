@@ -54,7 +54,8 @@ export class Bloom {
     const kx = last[0] / q.W, ky = last[1] / q.H, x = Math.floor(q.ix * kx), y = Math.floor(q.iy * ky), u = this.place.material.uniforms; u.size.value.set(q.W / last[0], q.H / last[1]); u.rect.value.set(q.x, q.y, q.w, q.h);
     t.scissorTest = true; t.scissor.set(x, y, Math.ceil((q.ix + q.iw) * kx) - x, Math.ceil((q.iy + q.ih) * ky) - y); this.run(this.place, t, tex);
   }
-  wipe() { const r = this.renderer, old = r.getRenderTarget(); this.whole.scissorTest = false; r.setRenderTarget(this.whole); r.clear(); r.setRenderTarget(old); }
+  // Na czarno, a nie na kolor tła podglądu: jasne tło świeciłoby w miejscach jeszcze niepoliczonych i rozjaśniało gotowe części.
+  wipe() { const r = this.renderer, old = r.getRenderTarget(), color = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha(); this.whole.scissorTest = false; r.setRenderTarget(this.whole); r.setClearColor(0x000000, 0); r.clear(); r.setClearColor(color, alpha); r.setRenderTarget(old); }
   spread(W, H, size) { this.pyramid(this.whole.texture, this.sizes(W, H).small, size); }
   part(map, q, strength) { const u = this.mix.material.uniforms; if (this.out.width !== q.w || this.out.height !== q.h) this.out.setSize(q.w, q.h); u.glow.value = this.sums[0].texture; u.k.value = 12 * strength ** 2; u.at.value.set(q.x / q.W, q.y / q.H, q.w / q.W, q.h / q.H); this.run(this.mix, this.out, map); return this.out.texture; }
 }

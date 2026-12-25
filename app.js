@@ -809,6 +809,9 @@ async function startTracer(id, keep, settled) {
 function failRender(e) { if (gone || renderer.getContext().isContextLost()) return; console.error(e); compiledAt = 0; setMode(false);
   const gl = renderer.getContext(), why = String(e?.message || e), full = [why, e?.stack && !why.includes('\n') ? e.stack : '', ...faults, 'Karta: ' + cardName(), 'Przeglądarka: ' + navigator.userAgent, 'Jednostki tekstur: ' + gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) + ', prostsza wersja: ' + (simple ? 'tak' : 'nie')].filter(Boolean).join('\n').slice(0, 6000);
   say('Render się nie uruchomił. Podgląd działa dalej. Przyczyna: ' + why.replace(/\s+/g, ' ').slice(0, 160) + ' (' + cardName().slice(0, 90) + ') ');
+  copyable(full);
+}
+function copyable(full) { // przycisk pod komunikatem, żeby można było wkleić opis awarii
   const b = document.createElement('button'); b.textContent = 'Kopiuj szczegóły'; b.id = 'why'; $('msg').append(b);
   b.onclick = async () => { try { await navigator.clipboard.writeText(full); b.textContent = 'Skopiowane'; } catch { const t = document.createElement('textarea'); t.value = full; t.readOnly = true; t.rows = 6; b.replaceWith(t); t.focus(); t.select(); } };
 }
@@ -818,7 +821,7 @@ async function rebuild(keep) {
   neural?.cancel?.(); finished = false; ready = false; if (stopped) stop(false); clearTimeout(sleepTimer); awake(true);
   const id = modeId; put($('rtext'), 'Przygotowuję scenę…'); await tick(); if (!rendering || id !== modeId || !model) return;
   tracer.bounces = cfg.b; tracer.transmissiveBounces = cfg.b + 12; /* naczynie z wodą to kilkanaście ścianek; przy mniejszym limicie wnętrze wychodzi czarne */ tracer.renderScale = 1; tracer.lowResScale = Math.min(0.3, (heavy() ? 128 : 320) / Math.max(cfg.w, cfg.h));
-setTiles(heavy() ? 64 : 144); tilesPerFrame = 1; // drobne kafelki, ich liczbę na klatkę dobiera work()
+dear = slowest = warm = 0; lately.length = 0; setTiles(heavy() ? 64 : 144); tilesPerFrame = 1; // drobne kafelki, ich liczbę na klatkę dobiera work()
  tracer.multipleImportanceSampling = true;
   if (model.mixer) model.mixer.update(0);
   const hid = [mark, gizmo.getHelper()].map(o => [o, o.visible]); hid.forEach(([o]) => { o.visible = false; });
@@ -871,17 +874,17 @@ async function endProbe(level) { if (level) $('s-level').value = +level.toPrecis
 /* ---------- utrata karty graficznej ---------- */
 // Telefon może zabrać stronie kartę graficzną, gdy brakuje pamięci albo jedna porcja trwa za długo. Render wraca
 // wtedy sam, od zapamiętanych próbek i z mniejszymi porcjami, ale najwyżej dwa razy; potem czeka na „Wznów”.
-const rescue = new Rescue(renderer); let calmed = false, falls = 0, revive = false, gone = false, goneTimer = 0;
+const rescue = new Rescue(renderer); let crash = '', calmed = false, falls = 0, revive = false, gone = false, goneTimer = 0;
 canvas.addEventListener('webglcontextlost', e => {
-  e.preventDefault(); if (neural?.job) netOff = 'karta'; neural = null; gone = true; broken = ''; weak = false; if (rendering && (compiledAt || !tracer)) simple = true; compiledAt = 0; fence = null; flight.length = 0; ready = false; falls++; if (cfg.turbo && rendering) { setTurbo(false); setupUi(); calmed = true; } if (parts) parts.id++; clearTimeout(timer); rescue.busy = false; rescue.id++;
+  e.preventDefault(); if (rendering && tracer) crash = ['Karta przerwała render (raz ' + (falls + 1) + ')', 'Etap: ' + (compiledAt || tracer.isCompiling ? 'kompilacja' : neural?.job ? 'odszumianie' : 'liczenie') + ', ' + $('rtext').textContent, 'Obraz: ' + cfg.w + '×' + cfg.h + (parts ? ', części: ' + parts.list.length + ' po ' + parts.w + '×' + parts.h + ', próbki: ' + parts.list.map(p => p.n).join(' ').slice(0, 300) : ', w całości, próbki: ' + tracer.samples.toFixed(2)), 'Odbicia: ' + cfg.b + ', turbo: ' + cfg.turbo + ', poziom szumu: ' + cfg.level + ', bloom: ' + $('bloom').value, 'Porcja: ' + tilesPerFrame.toFixed(1) + ' × ' + tileSize + ' px, ostatnie (ms): ' + lately.join(' ') + ', najdłuższa: ' + Math.round(slowest), 'Model: ' + (model?.tris || 0) + ' trójkątów, ' + (model?.meshes.length || 0) + ' siatek', 'Karta: ' + cardName(), 'Przeglądarka: ' + navigator.userAgent].join('\n'); if (neural?.job) netOff = 'karta'; neural = null; gone = true; broken = ''; weak = false; if (rendering && (compiledAt || !tracer)) simple = true; compiledAt = 0; fence = null; flight.length = 0; ready = false; falls++; if (cfg.turbo && rendering) { setTurbo(false); setupUi(); calmed = true; } if (parts) parts.id++; clearTimeout(timer); rescue.busy = false; rescue.id++;
   if (rendering) put($('rtext'), 'Karta graficzna przerwała pracę…'); clearTimeout(goneTimer); goneTimer = setTimeout(() => { if (gone) { if (rendering) setMode(false); say(noCard); } }, 12e3);
 });
 canvas.addEventListener('webglcontextrestored', () => setTimeout(async () => {
   known.clear(); mixed = true; gone = false; clearTimeout(goneTimer); viewFreed = true; tracer = denoiser = noise = null; dirty = 3; if (!rendering) return void (applyScene(), touch());
   const wait = stopped || falls > 2, tiles = parts?.order ? parts.ready(cfg.n).length : 0, n = tiles || (parts ? parts.least : rescue.kept?.n || 0); revive = !parts && n > 0; await startTracer(modeId, true);
   if (!rendering || gone) return; if (wait) stop(true);
-  say(falls > 2 ? 'Karta graficzna przerwała pracę trzeci raz, więc render czeka. ' + (n ? (tiles ? 'Mam gotowe kafelki: ' : 'Mam zapamiętane próbki: ') + n + '. Możesz zapisać obraz albo wznowić.' : 'Spróbuj z mniejszą rozdzielczością.') : 'Karta graficzna przerwała pracę. Render liczy dalej' + (n ? (tiles ? ', gotowe kafelki zostały.' : ' od próbki ' + n + '.') : ' od początku, bo nie zdążył nic zapamiętać.') + (netOff === 'karta' ? ' Odszumianie było dla niej za ciężkie, więc jest wyłączone do odświeżenia strony.' : '') + (calmed ? ' Turbo jest wyłączone, bo mogło ją przeciążyć.' : '') + plainNote()); calmed = false;
-  if (falls < 3) setTimeout(() => { if (/^Karta graficzna przerwała pracę\./.test($('msg').textContent)) say(''); }, 8000);
+  say(falls > 2 ? 'Karta graficzna przerwała pracę trzeci raz, więc render czeka. ' + (n ? (tiles ? 'Mam gotowe kafelki: ' : 'Mam zapamiętane próbki: ') + n + '. Możesz zapisać obraz albo wznowić.' : 'Spróbuj z mniejszą rozdzielczością.') : 'Karta graficzna przerwała pracę. Render liczy dalej' + (n ? (tiles ? ', gotowe kafelki zostały.' : ' od próbki ' + n + '.') : ' od początku, bo nie zdążył nic zapamiętać.') + (netOff === 'karta' ? ' Odszumianie było dla niej za ciężkie, więc jest wyłączone do odświeżenia strony.' : '') + (calmed ? ' Turbo jest wyłączone, bo mogło ją przeciążyć.' : '') + plainNote() + ' '); calmed = false; if (crash) copyable(crash);
+  if (falls < 3) setTimeout(() => { if (/^Karta graficzna przerwała pracę\./.test($('msg').textContent)) say(''); }, 60e3);
 }, 300));
 function stageUi() { $('stage').classList.toggle('render', rendering); if (!rendering) gizmoUi(); }
 function gizmoUi() {
@@ -1018,28 +1021,38 @@ let lag = 0, lagAt = -1e9; // ile czeka się na samą odpowiedź karty, bez licz
 const probeLag = now => { if (now - lagAt < 10e3 || turbo() || flight.length) return false; lagAt = now; watch('empty'); return true; };
 const flight = [], FULL = {}; let doneAt = 0, polling = false; // flight: porcje turbo zlecone i jeszcze niepoliczone, najwyżej dwie
 const pump = () => { if (rendering && !gone && !fence && cfg.turbo) oneFrame(performance.now()); };
-function adapt(kind, ms) { // dopasowuje wielkość następnej porcji do czasu poprzedniej
-  const k = Math.min(1.5, Math.max(ms > budget() * 4 ? 0.1 : 0.4, budget() / Math.max(1, ms)));
-  if (kind === 'mixed') { if (k < 0.7) tilesPerFrame = Math.max(1, tilesPerFrame * k); return; } // porcja z rysowaniem nie mówi, czy można więcej, ale za długa musi od razu zmaleć, bo system wyłącza kartę zajętą kilka sekund
-  if (kind === 'tiles' && tilesPerFrame === 1 && ms > budget() * 1.8 && tileSize > 48) setTiles(tileSize * 0.8); // jeden kafelek to wciąż za dużo
-  else if (kind === 'tiles' && tilesPerFrame >= 96 && ms < budget() * 0.6 && tileSize < 512) { setTiles(tileSize * 1.4); tilesPerFrame /= 2; } // szybka karta: większe kafelki zamiast czekania
-  if (kind === 'tiles') tilesPerFrame = Math.min(96, Math.max(1, tilesPerFrame * k)); else if (kind === 'net') netWork = Math.min(400, Math.max(1, netWork * k));
+// Tło liczy się nawet kilkadziesiąt razy szybciej niż szkło, więc porcja dobrana na tle mogłaby na szkle zająć kartę na
+// sekundy, a po dwóch Windows ją resetuje. Dlatego liczy się też najdroższy dotąd piksel i żadna porcja nie może
+// potrwać dłużej niż most(), nawet gdyby cała trafiła w takie miejsce.
+let dear = 0, sentTiles = 0, slowest = 0, warm = 0; const lately = []; // dear: ms na piksel w najdroższym miejscu; sentTiles: kafelki w ostatniej porcji; warm: pierwsze dwie porcje, w których karta kończy kompilację, nic nie mówią o liczeniu; lately: ostatnie porcje do opisu awarii
+const most = () => 160 / 2 ** Math.min(3, falls), area = () => Math.min(tileSize, parts ? parts.w : cfg.w) * Math.min(tileSize, parts ? parts.h : cfg.h);
+const portion = () => Math.max(1, Math.floor(Math.min(tilesPerFrame, dear ? most() / (dear * area()) : 4)));
+function adapt(kind, ms, tiles = 0, px = 0) { // dopasowuje wielkość następnej porcji do czasu poprzedniej
+  const fresh = parts ? parts.least < 1 : tracer.samples < 1, goal = Math.min(fresh ? 15 : 99, budget() / 2 ** Math.min(3, falls)), k = Math.min(1.5, Math.max(ms > goal * 4 ? 0.1 : 0.4, goal / Math.max(1, ms))); // pierwsza próbka to zwiad, więc porcje są mniejsze
+  if (tiles || kind === 'mixed') { lately.push(Math.round(ms)); if (lately.length > 12) lately.shift(); slowest = Math.max(slowest, ms); }
+  if (kind === 'mixed') { if (k < 0.7) tilesPerFrame = Math.max(1, tilesPerFrame * k); return; } // porcja z rysowaniem nie mówi, czy można więcej, ale za długa musi od razu zmaleć
+  if (kind === 'net') { netWork = Math.min(400, Math.max(1, netWork * k)); return; } if (kind !== 'tiles') return;
+  if (tiles && warm < 2) { warm++; return; }
+  if (tiles && px) { const now = ms / tiles / px; dear = dear ? Math.max(dear * 0.998, Math.min(now, dear * 3)) : now; }
+  if (tiles <= 1 && ms > goal * 1.8 && tileSize > 48) setTiles(tileSize * Math.max(0.4, Math.min(0.8, Math.sqrt(goal / ms)))); // jeden kafelek to wciąż za dużo
+  else if (tilesPerFrame >= 96 && ms < goal * 0.6 && tileSize < 512 && dear * (tileSize * 1.4) ** 2 < most() / 2) { setTiles(tileSize * 1.4); tilesPerFrame /= 2; } // szybka karta: większe kafelki zamiast czekania
+  tilesPerFrame = Math.min(96, Math.max(1, (tiles ? Math.min(tilesPerFrame, tiles * 1.5) : tilesPerFrame) * k));
 }
 function poll() {
   const gl = renderer.getContext(), first = flight[0]; polling = false; if (!first) return; if (gl.isContextLost()) { flight.length = 0; return; }
   if (gl.getSyncParameter(first.sync, gl.SYNC_STATUS) === gl.SIGNALED) {
-    gl.deleteSync(first.sync); flight.shift(); const now = performance.now(), ms = now - Math.max(first.sent, doneAt); doneAt = now; if (fence === FULL) fence = null; adapt('tiles', ms); pump();
+    gl.deleteSync(first.sync); flight.shift(); const now = performance.now(), ms = now - Math.max(first.sent, doneAt); doneAt = now; if (fence === FULL) fence = null; adapt('tiles', ms, first.tiles, first.px); pump();
   }
   if (flight.length && !polling) { polling = true; setTimeout(poll, 1); }
 }
 function watch(kind) { // mierzy, jak długo karta liczyła zlecenie
-  const gl = renderer.getContext(), f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); const sent = performance.now();
-  if (kind === 'tiles' && turbo()) { flight.push({ sync: f, sent }); if (flight.length > 1) fence = FULL; if (!polling) { polling = true; setTimeout(poll, 1); } return; }
+  const gl = renderer.getContext(), f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); const sent = performance.now(), tiles = sentTiles, px = area(); sentTiles = 0;
+  if (kind === 'tiles' && turbo()) { flight.push({ sync: f, sent, tiles, px }); if (flight.length > 1) fence = FULL; if (!polling) { polling = true; setTimeout(poll, 1); } return; }
   fence = f; const check = () => {
     if (fence !== f) return;
     if (gl.isContextLost()) { fence = null; return; }
     if (gl.getSyncParameter(f, gl.SYNC_STATUS) !== gl.SIGNALED) return setTimeout(check, 1);
-    gl.deleteSync(f); fence = null; const now = performance.now(), all = now - Math.max(sent, doneAt); doneAt = now; if (kind === 'empty') lag = Math.min(12, all); else adapt(kind, Math.max(1, all - lag)); pump();
+    gl.deleteSync(f); fence = null; const now = performance.now(), all = now - Math.max(sent, doneAt); doneAt = now; if (kind === 'empty') lag = Math.min(12, all); else adapt(kind, Math.max(1, all - lag), tiles, px); pump();
   };
   setTimeout(check, 1);
 }
@@ -1092,7 +1105,7 @@ function work(now, gap) {
     if (!idle && !noise.busy) {
       if (tracer.samples > 1 && probeLag(now)) return;
       kind = 'tiles'; tracer.pausePathTracing = false; tracer.renderToCanvas = false;
-      for (let i = Math.floor(tilesPerFrame), from = n; i > 0 && !tracer.isCompiling; i--) { tracer.renderSample(); if (noise.due(tracer.samples)) { noise.measure(tracer.samples); kind = 'mixed'; break; } if (Math.floor(tracer.samples) >= cfg.n || Math.floor(tracer.samples) > from + 24 || (Number.isInteger(tracer.samples) && now - rescue.at > (rescue.kept ? 40e3 : 8e3))) break; }
+      for (let i = portion(), from = n; i > 0 && !tracer.isCompiling; i--) { tracer.renderSample(); sentTiles++; if (noise.due(tracer.samples)) { noise.measure(tracer.samples); kind = 'mixed'; break; } if (Math.floor(tracer.samples) >= cfg.n || Math.floor(tracer.samples) > from + 24 || (Number.isInteger(tracer.samples) && now - rescue.at > (rescue.kept ? 40e3 : 8e3))) break; }
       if (tracer.isCompiling) { tracer.renderSample(); dirty = Math.max(dirty, 1); }
     }
   }
@@ -1108,7 +1121,7 @@ function work(now, gap) {
 // Z cfg.tile obraz zawsze dzieli się na kafelki tej wielkości i liczy je po kolei.
 function splitUp() { dropParts(); const tile = !probe && cfg.tile; if (!tile && cfg.w <= cfg.split && cfg.h <= cfg.split) return; parts = new Parts(renderer, cfg.w, cfg.h, tile || cfg.split, tile ? cfg.order : '', cfg.level ? cfg.block : 1); sheet.width = cfg.w; sheet.height = cfg.h; parts.sheet = sheet.getContext('2d'); parts.moved = -1e9; parts.fresh = true; sheet.hidden = false; $('stage').classList.add('parted'); }
 function tileMark() { // ramka wokół kafelka, który się teraz liczy; nie trafia do zapisanego obrazu
-  const P = parts, p = P?.order && !stopped && P.cur, el = $('tile'); el.hidden = !p; if (!p) return; const s = shown();
+  const P = parts, p = P?.order && !stopped && !P.cur?.scout && P.cur, el = $('tile'); el.hidden = !p; if (!p) return; const s = shown();
   Object.assign(el.style, { left: s.x + p.x * s.k + 'px', top: s.y + p.y * s.k + 'px', width: p.iw * s.k + 'px', height: p.ih * s.k + 'px' });
 }
 function dropParts() { if (!parts) return; parts.dispose(); parts = null; tileMark(); sheet.width = sheet.height = 1; sheet.hidden = true; $('stage').classList.remove('parted'); }
@@ -1127,8 +1140,9 @@ function workParts(now, gap) {
   if (dirty) { dirty--; if (loupeOn) drawLoupe(); }
   if (fin) { if (!P.job && !(smooth() && now - touchedAt < 250)) kind = netParts(tag); }
   else if (!stopped && !(smooth() && now - touchedAt < 250)) {
-    if (!P.cur && (P.cur = P.next(cfg.n))) { // następna część wraca na kartę razem z tym, co już policzyła
-      freeView(); P.aim(camera, P.cur); tracer.camera = P.eye; tracer.updateCamera(); aimTracer(); tracer._queueReset = false; pt.reset(); denoiser.reset(true); P.load(P.cur, pt); if (cfg.level) { noise.reset(P.grid ||= new Grid(P.W, P.H, cfg.block, P.low)); noise.block(cell(P.cur)); } P.since = now;
+    const next = P.cur || P.next(cfg.n);
+    if (!P.cur && next && (P.cur = k && P.order && !P.glow ? P.scout() : next)) { // następna część wraca na kartę razem z tym, co już policzyła
+      freeView(); P.aim(camera, P.cur); tracer.camera = P.eye; tracer.updateCamera(); aimTracer(); tracer._queueReset = false; pt.reset(); denoiser.reset(true); P.load(P.cur, pt); if (cfg.level && !P.cur.scout) { noise.reset(P.grid ||= new Grid(P.W, P.H, cfg.block, P.low)); noise.block(cell(P.cur)); } P.since = now;
     }
     const c = P.cur;
     if (c && !kind && c.n && probeLag(now)) return;
@@ -1136,7 +1150,7 @@ function workParts(now, gap) {
       const full = () => pt.samples >= c.goal || (Number.isInteger(pt.samples) && pt.samples > c.n && now - P.since > 20e3);
       if (!full()) {
         kind = kind ? 'mixed' : 'tiles'; tracer.pausePathTracing = false; tracer.renderToCanvas = false;
-        for (let i = Math.floor(tilesPerFrame); i > 0 && !tracer.isCompiling; i--) { tracer.renderSample(); if (full()) break; }
+        for (let i = portion(); i > 0 && !tracer.isCompiling; i--) { tracer.renderSample(); sentTiles++; if (full()) break; }
       }
       if (!tracer.isCompiling && full() && Number.isInteger(pt.samples)) finishPart(c, look);
     }
@@ -1148,6 +1162,7 @@ function workParts(now, gap) {
 const cell = p => [p.x / cfg.block, (parts.H - p.y - parts.h - parts.low) / cfg.block]; // miejsce części w siatce kawałków
 async function finishPart(c, look) {
   const P = parts, n = tracer._pathTracer.samples; if (n > c.n) P.pace = Math.max(1, (performance.now() - P.since) / (n - c.n)); const mean = tracer._pathTracer._alpha ? tracer._pathTracer._latest || tracer.target : tracer._pathTracer._primaryTarget;
+  if (c.scout) { if (await P.save(c, n, mean)) { P.cur = null; P.glow = c; P.refresh(look); pump(); } return; }
   const g = P.grid, a = c.oldN, id = P.id, r = P.rect(c); let got = null;
   if (g && a && n >= a * 1.25) { P.busy = true; try { got = await noise.read(mean.texture, P.upload(c.old), n, a, P.w, P.h, [0, Math.max(0, -r.y)], [c.iw, P.h]); } catch (e) { console.warn(e); } if (id !== P.id) return; }
   if (await P.save(c, n, mean)) {

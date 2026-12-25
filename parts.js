@@ -25,15 +25,18 @@ export class Parts {
     // Średnia próbek jest w pełnej precyzji: przy setkach próbek kolejna zmienia ją o mniej, niż widzi połówkowa, więc szum przestawałby maleć.
     const map = (data, type) => new THREE.DataTexture(data, this.w, this.h, THREE.RGBAFormat, type); this.map = map(null, THREE.FloatType); this.thin = map(null, THREE.HalfFloatType); this.reset();
   }
-  reset() { this.id++; this.grid?.dispose(); this.grid = null; /* siatka kawałków z pomiarem szumu, noise.js */ this.pace = 1000; /* ms na próbkę jednej części */ this.final = ''; /* przy jakich próbkach obraz przeszedł przez sieć */ this.cur = null; this.busy = false; this.job = null; this.look = null; this.stale = false; this.nextAll = 0; for (const p of this.list) Object.assign(p, { n: 0, mean: null, done: null, old: null, oldN: 0, clean: false }); }
+  reset() { this.id++; this.grid?.dispose(); this.grid = null; /* siatka kawałków z pomiarem szumu, noise.js */ this.pace = 1000; /* ms na próbkę jednej części */ this.final = ''; /* przy jakich próbkach obraz przeszedł przez sieć */ this.cur = null; this.busy = false; this.job = null; this.look = null; this.stale = false; this.nextAll = 0; this.glow = null; for (const p of this.list) Object.assign(p, { n: 0, mean: null, done: null, old: null, oldN: 0, clean: false }); }
   // Ta sama próbka ma w każdej części te same liczby losowe. Przy małej liczbie próbek przypadek lekko rozjaśnia
   // albo przyciemnia cały obraz; gdyby każda część losowała osobno, byłoby widać granice.
   tune(pt) {
     const m = this.dice = pt.material, tex = m.stratifiedTexture, fresh = Object.getPrototypeOf(tex).next;
     tex.next = function (n) { m.seed = n; fresh.call(this, n); };
   }
+  // Zwiad przed renderem kafelek po kafelku: cały kadr ściśnięty do jednego kafelka, kilka próbek. Z niego bierze się poświata
+  // miejsc jeszcze niepoliczonych, więc gotowe kafelki od razu mają prawie właściwą jasność. Do obrazu nie trafia.
+  scout() { return { scout: true, x: 0, y: 0, iw: this.W, ih: this.H, n: 0, goal: 8, mean: null }; }
   // kamera widząca tylko tę część
-  aim(camera, p) { this.dice?.pixelShift.set(p.x, this.H - p.y - this.h); /* każda część losuje inaczej, jak kawałek jednego dużego obrazu */ return this.view(camera, p.x, p.y, this.w, this.h, this.eye); }
+  aim(camera, p) { if (p.scout) { this.dice?.pixelShift.set(0, 0); return this.view(camera, 0, 0, this.W, this.H, this.eye); } this.dice?.pixelShift.set(p.x, this.H - p.y - this.h); /* każda część losuje inaczej, jak kawałek jednego dużego obrazu */ return this.view(camera, p.x, p.y, this.w, this.h, this.eye); }
   view(camera, x, y, w, h, e = new THREE.PerspectiveCamera()) { e.copy(camera, false); e.matrixAutoUpdate = true; e.setViewOffset(this.W, this.H, x, y, w, h); e.updateMatrixWorld(true); return e; }
   // następna część do policzenia i do ilu próbek; null: wszystko policzone
   next(max) {
@@ -67,7 +70,7 @@ export class Parts {
     try { const a = await this.read(mean); if (id !== this.id || this.renderer.getContext().isContextLost()) return false; p.mean = a; p.done = null; p.n = n; return true; }
     catch (e) { console.warn(e); return false; } finally { if (id === this.id) this.busy = false; }
   }
-  rect(p) { return { x: p.x, y: this.H - p.y - this.h, w: this.w, h: this.h, ix: p.x, iy: this.H - p.y - p.ih, iw: p.iw, ih: p.ih, W: this.W, H: this.H }; } // y od dołu, jak w WebGL
+  rect(p) { if (p.scout) return { x: 0, y: 0, w: this.W, h: this.H, ix: 0, iy: 0, iw: this.W, ih: this.H, W: this.W, H: this.H }; return { x: p.x, y: this.H - p.y - this.h, w: this.w, h: this.h, ix: p.x, iy: this.H - p.y - p.ih, iw: p.iw, ih: p.ih, W: this.W, H: this.H }; } // y od dołu, jak w WebGL
   unnet() { this.final = ''; for (const p of this.list) p.done = null; }
   // Kwadrat S×S obrazu złożony z części, które na niego zachodzą (y od dołu), i odłożenie gotowego kwadratu z powrotem.
   cut(x, y, S) { const out = new Float32Array(S * S * 4); for (const p of this.list) { const r = this.rect(p), a = Math.max(x, r.ix), b = Math.min(x + S, r.ix + r.iw); if (b > a) for (let v = Math.max(y, r.iy); v < Math.min(y + S, r.iy + r.ih); v++) { const from = (v - r.y) * r.w - r.x; out.set(p.mean.subarray((from + a) * 4, (from + b) * 4), ((v - y) * S + a - x) * 4); } } return out; }
@@ -76,7 +79,7 @@ export class Parts {
   // only: właśnie policzona część. Trafia na ekran jako pierwsza i nie przerywa rozpoczętego rysowania, bo przy szybko liczonych
   // kafelkach zaczynanie od nowa po każdym z nich sprawiało, że nowych nie było widać do końca renderu.
   refresh(look, only) {
-    if (!only || !this.look) { const all = this.list.filter(p => p.mean); this.look = look; this.stale = false; this.job = { look, gather: look.k ? [...all] : [], draw: [...all] }; return; }
+    if (!only || !this.look) { const all = this.list.filter(p => p.mean); this.look = look; this.stale = false; this.job = { look, gather: look.k ? [...(this.glow ? [this.glow] : []), ...all] : [], draw: [...all] }; return; }
     const j = this.job ||= { look: this.look, gather: [], draw: [] }; j.draw = [only, ...j.draw.filter(p => p !== only)];
     if (j.look.k) { j.gather = [only, ...j.gather.filter(p => p !== only)]; this.stale = true; }
   }
