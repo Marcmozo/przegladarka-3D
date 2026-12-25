@@ -647,7 +647,8 @@ function togglePlay() {
 let parts = null, rendering = false, tracer = null, denoiser = null, noise = null, probe = null, broken = '', timer = 0, ready = false, modeId = 0;
 const quality = [{ n: 12, b: 4 }, { n: 50, b: 7 }, { n: 250, b: 12 }];
 const phone = matchMedia('(pointer: coarse)').matches, maxSide = Math.min(4096, renderer.capabilities.maxTextureSize);
-const cfg = { w: 1280, h: 720, n: 50, b: 7, smooth: phone, level: 0, block: 16, tile: 0, order: 'mid', split: phone ? 544 : 2000 }; // ostatnio zatwierdzone ustawienia renderu
+const cfg = { w: 1280, h: 720, n: 50, b: 7, smooth: phone, level: 0, block: 16, tile: 0, order: 'mid', split: phone ? 544 : 448 }; // ostatnio zatwierdzone ustawienia renderu; split: największy bok części, na które dzieli się cały obraz, wielokrotność 64 poniżej 500 px
+const bigTile = phone ? 544 : 2000; // największy bok w polu „Bok kafelka”
 
 /* okno ustawień */
 const num = (id, lo, hi, def) => { const v = parseFloat($(id).value.replace(',', '.')); return Number.isFinite(v) && v > 0 ? Math.min(hi, Math.max(lo, v)) : def; };
@@ -672,7 +673,7 @@ $('s-sizes').innerHTML = '<button type="button" data-l="screen"></button>' + [72
 function setupUi(e) {
   if (e?.target.id === 's-q' && $('s-q').value !== 'own') { const q = quality[$('s-q').value]; $('s-n').value = q.n; $('s-b').value = q.b; }
   if (e?.target.id === 's-n' || e?.target.id === 's-b') { const i = quality.findIndex(q => q.n === +$('s-n').value && q.b === +$('s-b').value); $('s-q').value = i < 0 ? 'own' : i; }
-  $('s-smooth').disabled = $('s-turbo').checked; $('s-tile-more').hidden = !$('s-tile').checked; { const v = tileOf(); $('s-tnote').textContent = !$('s-tsize').value || v === +$('s-tsize').value ? '' : 'Użyję ' + v + ' px: ' + (+$('s-tsize').value > cfg.split ? 'to największy bok na tym urządzeniu.' : v <= 32 || !$('s-noise').checked ? 'to najmniejszy możliwy bok.' : 'to wielokrotność kafelka pomiaru szumu.'); } $('s-inf').disabled = $('s-tile').checked && !$('s-noise').checked; $('s-n').disabled = $('s-inf').checked && !$('s-inf').disabled; $('s-noise-more').hidden = !$('s-noise').checked; $('s-kill').textContent = rendering ? 'Test przerwie trwający render.' : '';
+  $('s-smooth').disabled = $('s-turbo').checked; $('s-tile-more').hidden = !$('s-tile').checked; { const v = tileOf(); $('s-tnote').textContent = !$('s-tsize').value || v === +$('s-tsize').value ? '' : 'Użyję ' + v + ' px: ' + (+$('s-tsize').value > bigTile ? 'to największy bok na tym urządzeniu.' : v <= 32 || !$('s-noise').checked ? 'to najmniejszy możliwy bok.' : 'to wielokrotność kafelka pomiaru szumu.'); } $('s-inf').disabled = $('s-tile').checked && !$('s-noise').checked; $('s-n').disabled = $('s-inf').checked && !$('s-inf').disabled; $('s-noise-more').hidden = !$('s-noise').checked; $('s-kill').textContent = rendering ? 'Test przerwie trwający render.' : '';
   $('s-own').hidden = $('s-ratio').value !== 'own';
   const [w, h] = sizeOf(), long = +$('s-long').value;
   $('s-size').textContent = w + ' × ' + h + ' px';
@@ -709,7 +710,7 @@ $('s-sizes').onclick = e => { const b = e.target.closest('button'); if (!b) retu
   setupUi(); resize(); };
 $('s-cancel').onclick = () => $('setup').close();
 // Bok kafelka w pikselach obrazu. Przy liczeniu do poziomu szumu musi się w nim mieścić całkowita liczba kafelków pomiaru.
-function tileOf() { const s = $('s-noise').checked ? +$('s-block').value : 1, low = Math.max(32, s), top = Math.floor(cfg.split / s) * s; return Math.min(top, Math.max(low, Math.round(num('s-tsize', 1, 1e5, 256) / s) * s)); }
+function tileOf() { const s = $('s-noise').checked ? +$('s-block').value : 1, low = Math.max(32, s), top = Math.floor(bigTile / s) * s; return Math.min(top, Math.max(low, Math.round(num('s-tsize', 1, 1e5, 256) / s) * s)); }
 function applySetup() {
   [cfg.w, cfg.h] = sizeOf(); cfg.n = Math.round(num('s-n', 1, 5000, 50)); cfg.b = Math.round(num('s-b', 1, 32, 7)); cfg.smooth = $('s-smooth').checked; setTurbo($('s-turbo').checked); cfg.block = +$('s-block').value; cfg.level = $('s-noise').checked ? num('s-level', 0.1, 50, 3) : 0; if (cfg.level) $('s-level').value = cfg.level;
   $('s-long').value = Math.max(cfg.w, cfg.h); $('s-n').value = cfg.n; cfg.tile = $('s-tile').checked ? tileOf() : 0; $('s-tsize').value = tileOf(); cfg.order = $('s-order').value; if ($('s-inf').checked && !$('s-inf').disabled) cfg.n = cfg.tile ? 5000 : Infinity; /* jeden uparty kafelek nie może zatrzymać następnych */ $('s-b').value = cfg.b; $('clean').checked = $('s-clean').checked; setupUi();
@@ -1018,7 +1019,8 @@ const probeLag = now => { if (now - lagAt < 10e3 || turbo() || flight.length) re
 const flight = [], FULL = {}; let doneAt = 0, polling = false; // flight: porcje turbo zlecone i jeszcze niepoliczone, najwyżej dwie
 const pump = () => { if (rendering && !gone && !fence && cfg.turbo) oneFrame(performance.now()); };
 function adapt(kind, ms) { // dopasowuje wielkość następnej porcji do czasu poprzedniej
-  const k = Math.min(1.5, Math.max(0.4, budget() / Math.max(1, ms)));
+  const k = Math.min(1.5, Math.max(ms > budget() * 4 ? 0.1 : 0.4, budget() / Math.max(1, ms)));
+  if (kind === 'mixed') { if (k < 0.7) tilesPerFrame = Math.max(1, tilesPerFrame * k); return; } // porcja z rysowaniem nie mówi, czy można więcej, ale za długa musi od razu zmaleć, bo system wyłącza kartę zajętą kilka sekund
   if (kind === 'tiles' && tilesPerFrame === 1 && ms > budget() * 1.8 && tileSize > 48) setTiles(tileSize * 0.8); // jeden kafelek to wciąż za dużo
   else if (kind === 'tiles' && tilesPerFrame >= 96 && ms < budget() * 0.6 && tileSize < 512) { setTiles(tileSize * 1.4); tilesPerFrame /= 2; } // szybka karta: większe kafelki zamiast czekania
   if (kind === 'tiles') tilesPerFrame = Math.min(96, Math.max(1, tilesPerFrame * k)); else if (kind === 'net') netWork = Math.min(400, Math.max(1, netWork * k));
@@ -1120,8 +1122,8 @@ function workParts(now, gap) {
     if (P.fresh || dirty) { shadows(true); reflect(); renderer.setRenderTarget(null); renderer.render(scene, camera); P.sheet.drawImage(canvas, 0, 0, P.W, P.H); if (dirty) dirty--; if (loupeOn) drawLoupe(); }
     if (P.fresh) { P.fresh = false; return; } if (now - P.moved < 350) return partsUi(now, false); P.moved = -1e9; P.key = '';
   }
-  const key = [clean, k, k && look.size, k && look.limit].join(); if (key !== P.key) { P.key = key; P.job = null; P.gathered = false; if (k) bloom.wipe(); P.refresh(look); }
-  if (P.job) { P.step(3, plainDraw, P.sheet); kind = 'mixed'; dirty = Math.max(dirty, 1); }
+  const key = [clean, k, k && look.size, k && look.limit].join(); if (key !== P.key) { P.key = key; P.job = null; if (k) bloom.wipe(); P.refresh(look); }
+  P.settle(end || stopped ? Infinity : now); if (P.job) { P.step(Math.min(12, Math.max(3, Math.round(9e5 / (P.w * P.h)))), plainDraw, P.sheet); kind = 'mixed'; dirty = Math.max(dirty, 1); }
   if (dirty) { dirty--; if (loupeOn) drawLoupe(); }
   if (fin) { if (!P.job && !(smooth() && now - touchedAt < 250)) kind = netParts(tag); }
   else if (!stopped && !(smooth() && now - touchedAt < 250)) {
@@ -1330,7 +1332,7 @@ $('own').onclick = () => bringBack('plik').catch(e => { console.warn(e); say('Ni
 let downloads = null, shelf = []; // shelf: rendery zapamiętane przez dawny automatyczny zapis; nowe już nie dochodzą, a lista znika, gdy jest pusta
 const plainName = () => model.name.replace(/\.\w+$/, '').replace(/[^\p{L}\p{N}_-]+/gu, '-');
 function picture() { // to, co widać: gotowy render albo podgląd
-  if (parts && ready) { if (parts.job) parts.step(999, plainDraw, parts.sheet); } else if (rendering && ready) blit(); else paint(performance.now(), true);
+  if (parts && ready) { for (let i = 0; i < 2; i++) { if (parts.job) parts.step(1e6, plainDraw, parts.sheet); parts.settle(Infinity); } } else if (rendering && ready) blit(); else paint(performance.now(), true);
   return new Promise(r => shot().toBlob(r, 'image/png'));
 }
 const shortly = (t, to) => { say(t, to); setTimeout(() => { if ($('msg').textContent === t) say(''); }, to ? 10e3 : 6000); };

@@ -25,7 +25,7 @@ export class Parts {
     // Średnia próbek jest w pełnej precyzji: przy setkach próbek kolejna zmienia ją o mniej, niż widzi połówkowa, więc szum przestawałby maleć.
     const map = (data, type) => new THREE.DataTexture(data, this.w, this.h, THREE.RGBAFormat, type); this.map = map(null, THREE.FloatType); this.thin = map(null, THREE.HalfFloatType); this.reset();
   }
-  reset() { this.id++; this.grid?.dispose(); this.grid = null; /* siatka kawałków z pomiarem szumu, noise.js */ this.pace = 1000; /* ms na próbkę jednej części */ this.final = ''; /* przy jakich próbkach obraz przeszedł przez sieć */ this.cur = null; this.busy = false; this.job = null; for (const p of this.list) Object.assign(p, { n: 0, mean: null, done: null, old: null, oldN: 0, clean: false }); }
+  reset() { this.id++; this.grid?.dispose(); this.grid = null; /* siatka kawałków z pomiarem szumu, noise.js */ this.pace = 1000; /* ms na próbkę jednej części */ this.final = ''; /* przy jakich próbkach obraz przeszedł przez sieć */ this.cur = null; this.busy = false; this.job = null; this.look = null; this.stale = false; this.nextAll = 0; for (const p of this.list) Object.assign(p, { n: 0, mean: null, done: null, old: null, oldN: 0, clean: false }); }
   // Ta sama próbka ma w każdej części te same liczby losowe. Przy małej liczbie próbek przypadek lekko rozjaśnia
   // albo przyciemnia cały obraz; gdyby każda część losowała osobno, byłoby widać granice.
   tune(pt) {
@@ -73,12 +73,23 @@ export class Parts {
   cut(x, y, S) { const out = new Float32Array(S * S * 4); for (const p of this.list) { const r = this.rect(p), a = Math.max(x, r.ix), b = Math.min(x + S, r.ix + r.iw); if (b > a) for (let v = Math.max(y, r.iy); v < Math.min(y + S, r.iy + r.ih); v++) { const from = (v - r.y) * r.w - r.x; out.set(p.mean.subarray((from + a) * 4, (from + b) * 4), ((v - y) * S + a - x) * 4); } } return out; }
   paste(d, S, t) { for (const p of this.list) { const r = this.rect(p), a = Math.max(t.x0, r.x), b = Math.min(t.x1, r.x + r.w); if (b > a) for (let v = Math.max(t.y0, r.y); v < Math.min(t.y1, r.y + r.h); v++) { const from = (v - t.y) * S - t.x; (p.done ||= halves(p.mean)).set(d.subarray((from + a) * 4, (from + b) * 4), ((v - r.y) * r.w + a - r.x) * 4); } } }
   // przerysowanie gotowych części, po kilka na klatkę. look: { clean, bloom, k, size, limit }, draw(tekstura): rysuje na kanwie WebGL
-  refresh(look, only) { const all = this.list.filter(p => p.mean); this.job = { look, gather: look.k ? (only && this.job === null && this.gathered ? [only] : [...all]) : [], draw: look.k ? [...all] : only && !this.job ? [only] : [...all] }; this.gathered = !!look.k; }
+  // only: właśnie policzona część. Trafia na ekran jako pierwsza i nie przerywa rozpoczętego rysowania, bo przy szybko liczonych
+  // kafelkach zaczynanie od nowa po każdym z nich sprawiało, że nowych nie było widać do końca renderu.
+  refresh(look, only) {
+    if (!only || !this.look) { const all = this.list.filter(p => p.mean); this.look = look; this.stale = false; this.job = { look, gather: look.k ? [...all] : [], draw: [...all] }; return; }
+    const j = this.job ||= { look: this.look, gather: [], draw: [] }; j.draw = [only, ...j.draw.filter(p => p !== only)];
+    if (j.look.k) { j.gather = [only, ...j.gather.filter(p => p !== only)]; this.stale = true; }
+  }
+  // Nowa część zmienia poświatę także na innych. Te przerysowują się co jakiś czas, a na koniec od razu (now: Infinity).
+  settle(now) {
+    if (this.job || !this.stale || now < this.nextAll) return; this.stale = false;
+    this.job = { look: this.look, gather: [], draw: this.list.filter(p => p.mean), since: now };
+  }
   step(count, draw, sheet) {
     const j = this.job; if (!j) return false; const { look } = j, pick = p => this.upload(look.clean && this.final !== 'w toku' && p.done || p.mean);
     while (count-- > 0) {
       if (j.gather.length) { const p = j.gather.shift(); look.bloom.gather(pick(p), this.rect(p), look.limit); if (!j.gather.length) look.bloom.spread(this.W, this.H, look.size); continue; }
-      const p = j.draw.shift(); if (!p) { this.job = null; break; }
+      const p = j.draw.shift(); if (!p) { this.job = null; if (j.since) { const t = performance.now(); this.nextAll = t + Math.max(2000, 5 * (t - j.since)); } break; }
       draw(look.k ? look.bloom.part(pick(p), this.rect(p), look.k) : pick(p)); sheet.drawImage(this.renderer.domElement, 0, 0, p.iw, p.ih, p.x, p.y, p.iw, p.ih);
     }
     return true;
