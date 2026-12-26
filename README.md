@@ -1,6 +1,6 @@
 # Przeglądarka 3D
 
-Przeglądarka plików **STEP, FBX, GLB i 3MF**, która działa w całości w oknie strony. Otwierane modele zostają na urządzeniu i nie są nigdzie wysyłane. Z zewnątrz strona pobiera tylko krój pisma z Google Fonts, a bez niego używa systemowego.
+Przeglądarka plików **STEP, FBX, GLB, OBJ i 3MF, także w paczce ZIP z teksturami**, która działa w całości w oknie strony. Otwierane modele zostają na urządzeniu i nie są nigdzie wysyłane. Z zewnątrz strona pobiera tylko krój pisma z Google Fonts, a bez niego używa systemowego.
 
 - obracanie modelu, lista części, animacje postaci z kośćmi, oś i skala w milimetrach
 - materiały: szkło, lustro, stal, złoto, lakier i inne, a w GLB i 3MF także materiały PBR z pliku
@@ -9,7 +9,7 @@ Przeglądarka plików **STEP, FBX, GLB i 3MF**, która działa w całości w okn
 - 12 wnętrz HDRI z cieniami w podglądzie, tło studyjne, kratka ze skalą
 - ustawienia i scena zapamiętywane w przeglądarce, osobno na każdym urządzeniu
 
-*A browser-based STEP, FBX, GLB and 3MF viewer with a path-traced render mode. Files stay on your device. Interface in Polish.*
+*A browser-based STEP, FBX, GLB, OBJ, 3MF and ZIP viewer with a path-traced render mode. Files stay on your device. Interface in Polish.*
 
 ## Uruchomienie
 

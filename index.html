@@ -165,6 +165,8 @@
   </div>
   <label class="fld">Odbicia światła <input id="s-b" type="number" inputmode="numeric" min="1" max="32" step="1"></label>
   <p class="dim">Więcej próbek to mniej szumu, ale dłuższe liczenie. Przy szkle i lustrach ustaw co najmniej 4 odbicia.</p>
+  <div class="fld"><span>Tekstury</span><span class="turn"><select id="s-tex" aria-label="Tryb tekstur"><option value="all">całe</option><option value="view">ostre w kadrze</option></select><select id="s-texel" aria-label="Rozmiar tekstury"><option value="2048">2048</option><option value="4096">4096</option><option value="full">pełna</option></select></span></div>
+  <p class="dim" id="s-texnote"></p>
   <label class="ck"><input id="s-clean" type="checkbox" checked>Odszumianie</label>
   <label class="fld">Bloom, siła <span class="turn"><input id="s-bloom" type="range" min="0" max="100" step="1" value="0"><output id="s-bloom-out" for="s-bloom">0%</output></span></label><div id="s-bloom-more" hidden><label class="fld">Wielkość <span class="turn"><input id="s-bsize" type="range" min="5" max="100" step="1" value="30"><output id="s-bsize-out" for="s-bsize">30%</output></span></label><label class="fld">Próg jasności <span class="turn"><input id="s-bedge" type="range" min="0" max="100" step="1" value="50"><output id="s-bedge-out" for="s-bedge">50%</output></span></label><p class="dim">Wielkość to część krótszego boku obrazu. Próg: 0% świeci wszystko, 50% miejsca jaśniejsze niż biel, 100% tylko najmocniejsze lampy.</p></div>
   <label class="ck"><input id="s-smooth" type="checkbox">Płynny telefon, render wolniejszy</label>

@@ -4,6 +4,7 @@ import { awake, isAwake } from './awake.js';
 import { Lens } from './lens.js';
 import { Glass } from './glass.js';
 import { weld } from './weld.js';
+import { Sharp, fullSize } from './sharp.js';
 import { unpack, modelsOf, assets, dress, toGlb, extOf, baseOf } from './pack.js';
 import { Parts, halves } from './parts.js';
 import { Noise, Grid } from './noise.js';
@@ -463,7 +464,7 @@ function slim(meshes) {
   let most = Math.min(phone ? 4096 : 8192, renderer.capabilities.maxTextureSize); while (most > 1024 && size(most) > (phone ? 400e6 : 1000e6)) most /= 2;
   for (const [q, set] of all) {
     const d = q.data, k = most / Math.max(d.width, d.height);
-    if (k < 1) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(d.width * k)); c.height = Math.max(1, Math.round(d.height * k)); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(d, 0, 0, c.width, c.height); q.data = c; d.close?.(); q.needsUpdate = true; }
+    if (k < 1) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(d.width * k)); c.height = Math.max(1, Math.round(d.height * k)); const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(d, 0, 0, c.width, c.height); q.data = c; if (d instanceof HTMLImageElement) q.full = d; /* spakowany oryginał zostaje dla renderu, sharp.js */ else d.close?.(); q.needsUpdate = true; }
     for (const t of set) { if (Math.max(q.data.width, q.data.height) > 1024 && t.minFilter === THREE.LinearFilter) { t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; } if (k < 1) t.needsUpdate = true; } // bez mniejszych kopii gęsta tekstura migocze z daleka
   }
 }
@@ -674,10 +675,10 @@ function togglePlay() {
 }
 
 /* ---------- render: śledzenie promieni ---------- */
-let parts = null, rendering = false, tracer = null, denoiser = null, noise = null, probe = null, broken = '', timer = 0, ready = false, modeId = 0;
+let sharp = null, sharpTimer = 0, builds = 0, parts = null, rendering = false, tracer = null, denoiser = null, noise = null, probe = null, broken = '', timer = 0, ready = false, modeId = 0;
 const quality = [{ n: 12, b: 4 }, { n: 50, b: 7 }, { n: 250, b: 12 }];
 const phone = matchMedia('(pointer: coarse)').matches, maxSide = Math.min(4096, renderer.capabilities.maxTextureSize);
-const cfg = { w: 1280, h: 720, n: 50, b: 7, smooth: phone, level: 0, block: 16, tile: 0, order: 'mid', split: phone ? 544 : 448 }; // ostatnio zatwierdzone ustawienia renderu; split: największy bok części, na które dzieli się cały obraz, wielokrotność 64 poniżej 500 px
+const cfg = { tex: 'all', texel: 2048, w: 1280, h: 720, n: 50, b: 7, smooth: phone, level: 0, block: 16, tile: 0, order: 'mid', split: phone ? 544 : 448 }; // ostatnio zatwierdzone ustawienia renderu; split: największy bok części, na które dzieli się cały obraz, wielokrotność 64 poniżej 500 px
 const bigTile = phone ? 544 : 2000; // największy bok w polu „Bok kafelka”
 
 /* okno ustawień */
@@ -704,6 +705,8 @@ function setupUi(e) {
   if (e?.target.id === 's-q' && $('s-q').value !== 'own') { const q = quality[$('s-q').value]; $('s-n').value = q.n; $('s-b').value = q.b; }
   if (e?.target.id === 's-n' || e?.target.id === 's-b') { const i = quality.findIndex(q => q.n === +$('s-n').value && q.b === +$('s-b').value); $('s-q').value = i < 0 ? 'own' : i; }
   $('s-smooth').disabled = $('s-turbo').checked; $('s-tile-more').hidden = !$('s-tile').checked; { const v = tileOf(); $('s-tnote').textContent = !$('s-tsize').value || v === +$('s-tsize').value ? '' : 'Użyję ' + v + ' px: ' + (+$('s-tsize').value > bigTile ? 'to największy bok na tym urządzeniu.' : v <= 32 || !$('s-noise').checked ? 'to najmniejszy możliwy bok.' : 'to wielokrotność kafelka pomiaru szumu.'); } $('s-inf').disabled = $('s-tile').checked && !$('s-noise').checked; $('s-n').disabled = $('s-inf').checked && !$('s-inf').disabled; $('s-noise-more').hidden = !$('s-noise').checked; $('s-kill').textContent = rendering ? 'Test przerwie trwający render.' : '';
+  if (e?.target.id === 's-tex' && $('s-tex').value === 'view' && $('s-texel').value === '2048') $('s-texel').value = 'full';
+  $('s-texnote').textContent = texNote();
   $('s-own').hidden = $('s-ratio').value !== 'own';
   const [w, h] = sizeOf(), long = +$('s-long').value;
   $('s-size').textContent = w + ' × ' + h + ' px';
@@ -711,7 +714,7 @@ function setupUi(e) {
   $('s-warn').textContent = long > maxSide ? 'Najdłuższy możliwy bok to ' + maxSide + ' px.' : long < 64 ? 'Najkrótszy możliwy dłuższy bok to 64 px.' : phone && w * h > 3e6 ? 'To dużo jak na telefon. Policzy się w częściach, ale długo.' : '';
   for (const b of $('s-sizes').children) b.setAttribute('aria-pressed', b.dataset.l === 'screen' ? onScreen() : +b.dataset.l === long && !onScreen());
   $('s-sizes').firstChild.textContent = (phone ? 'Ekran telefonu ' : 'Ekran ') + screenPx().join(' × ');
-  try { localStorage.setItem('render', JSON.stringify([...fields.map(f => $(f).value), $('s-clean').checked, $('s-inf').checked, $('s-smooth').checked, +$('pick-r').dataset.own || 0 /* bok kwadratu do testu szumu */, +$('s-bloom').value, +$('s-bsize').value, 2, +$('s-bedge').value, $('s-noise').checked, $('s-level').value, $('s-block').value, $('s-turbo').checked, $('s-tile').checked, $('s-tsize').value, $('s-order').value])); } catch { /* bez pamięci przeglądarki też działa */ }
+  try { localStorage.setItem('render', JSON.stringify([...fields.map(f => $(f).value), $('s-clean').checked, $('s-inf').checked, $('s-smooth').checked, +$('pick-r').dataset.own || 0 /* bok kwadratu do testu szumu */, +$('s-bloom').value, +$('s-bsize').value, 2, +$('s-bedge').value, $('s-noise').checked, $('s-level').value, $('s-block').value, $('s-turbo').checked, $('s-tile').checked, $('s-tsize').value, $('s-order').value, $('s-tex').value, $('s-texel').value])); } catch { /* bez pamięci przeglądarki też działa */ }
 }
 {
   let old = null; try { old = JSON.parse(localStorage.getItem('render')); } catch { /* brak zapisanych ustawień */ }
@@ -725,6 +728,7 @@ function setupUi(e) {
   else { $('s-noise').checked = true; $('s-level').value = 1.7; $('s-block').value = 64; $('s-tsize').value = 64; $('s-order').value = 'down'; }
   $('s-turbo').checked = $('turbo').checked = old ? old[fields.length + 11] === true : true;
   $('s-tile').checked = old?.[fields.length + 12] === true; if (+old?.[fields.length + 13] > 0) $('s-tsize').value = old[fields.length + 13]; if ([...$('s-order').options].some(o => o.value === old?.[fields.length + 14])) $('s-order').value = old[fields.length + 14];
+  $('s-tex').value = old?.[fields.length + 15] === 'view' ? 'view' : 'all'; $('s-texel').value = ['2048', '4096', 'full'].includes(old?.[fields.length + 16]) ? old[fields.length + 16] : phone ? '2048' : '4096';
   setupUi();
 }
 let resume = false;
@@ -741,7 +745,17 @@ $('s-sizes').onclick = e => { const b = e.target.closest('button'); if (!b) retu
 $('s-cancel').onclick = () => $('setup').close();
 // Bok kafelka w pikselach obrazu. Przy liczeniu do poziomu szumu musi się w nim mieścić całkowita liczba kafelków pomiaru.
 function tileOf() { const s = $('s-noise').checked ? +$('s-block').value : 1, low = Math.max(32, s), top = Math.floor(bigTile / s) * s; return Math.min(top, Math.max(low, Math.round(num('s-tsize', 1, 1e5, 256) / s) * s)); }
+// Co wybrane ustawienie tekstur znaczy dla otwartego modelu.
+function texNote() {
+  const all = new Map(); if (model) for (const o of model.meshes) for (const m of [o.material].flat()) for (const t of Object.values(m)) if (t?.isTexture && t.image?.width) all.set(t.source.uuid + t.colorSpace, Math.max(...fullSize(t)));
+  if (!all.size) return model ? 'Ten model nie ma tekstur.' : ''; const top = Math.max(...all.values()), view = $('s-tex').value === 'view', cap = +$('s-texel').value || 1e5, n = all.size + 2, start = 'Największa tekstura modelu ma ' + top + ' px. ';
+  if (view) return start + (top <= 2048 || cap <= 2048 ? 'Ten tryb zmienia obraz dopiero powyżej 2048 px.' : 'Ostre będą tylko fragmenty widoczne w kadrze, a odbicia i reszta zostaną w 2048 px. Najwyżej ok. ' + Math.round((n * 16.8e6 + (phone ? 135e6 : 340e6)) / 1e7) * 10 + ' MB pamięci karty.');
+  let side = 1024; while (side < top && side * 2 <= Math.min(cap, 4096)) side *= 2; // powyżej 4096 px liczą się strony samych dużych tekstur, sharp.js
+  const mb = Math.round((cap <= 4096 || top <= 4096 ? side * side * 4 * n : n * 16.8e6 + [...all.values()].reduce((s, v) => s + (v > 2048 ? Math.min(v, cap) ** 2 * 4.5 : 0), 0)) / 1e7) * 10;
+  return start + 'Pamięć karty: ok. ' + mb + ' MB.' + (phone && mb > 300 ? ' Na telefonie strona może się przez to zamknąć, bezpieczniejszy jest tryb „ostre w kadrze”.' : '');
+}
 function applySetup() {
+  cfg.tex = $('s-tex').value; cfg.texel = +$('s-texel').value || 0;
   [cfg.w, cfg.h] = sizeOf(); cfg.n = Math.round(num('s-n', 1, 5000, 50)); cfg.b = Math.round(num('s-b', 1, 32, 7)); cfg.smooth = $('s-smooth').checked; setTurbo($('s-turbo').checked); cfg.block = +$('s-block').value; cfg.level = $('s-noise').checked ? num('s-level', 0.1, 50, 3) : 0; if (cfg.level) $('s-level').value = cfg.level;
   $('s-long').value = Math.max(cfg.w, cfg.h); $('s-n').value = cfg.n; cfg.tile = $('s-tile').checked ? tileOf() : 0; $('s-tsize').value = tileOf(); cfg.order = $('s-order').value; if ($('s-inf').checked && !$('s-inf').disabled) cfg.n = cfg.tile ? 5000 : Infinity; /* jeden uparty kafelek nie może zatrzymać następnych */ $('s-b').value = cfg.b; $('clean').checked = $('s-clean').checked; setupUi();
   resume = false; $('setup').close();
@@ -831,7 +845,7 @@ async function startTracer(id, keep, settled) {
   try {
     if (!tracer) {
       const { WebGLPathTracer } = await import('three-gpu-pathtracer');
-      tracer = new WebGLPathTracer(renderer); tracer.dynamicLowRes = true; tracer.lowResScale = 0.3; tracer.filterGlossyFactor = 0.4; tracer.minSamples = 1; tracer.textureBudget = phone ? 135e6 : 400e6; tracer.fadeDuration = 0; tracer.renderDelay = 60;
+      tracer = new WebGLPathTracer(renderer); tracer.dynamicLowRes = true; tracer.lowResScale = 0.3; tracer.filterGlossyFactor = 0.4; tracer.minSamples = 1; sharp = new Sharp(renderer, tracer, phone); sharp.update = () => { if (fadeNow) faded().forEach(m => { m.transparent = true; }); try { tracer.updateMaterials(); } finally { faded().forEach(m => { m.transparent = false; }); } }; tracer.fadeDuration = 0; tracer.renderDelay = 60;
       const raster = tracer.rasterizeSceneCallback; tracer.rasterizeSceneCallback = (s, c) => { if (viewFreed) reflect(); raster(s, c); };
       tracer._pathTracer.material.plain = simple; tracer._pathTracer.material.shorter = /Direct3D/.test(cardName()); /* w Windows program kompiluje się najdłużej, więc bez dodatkowej ścieżki cieni */ Object.assign(tracer._pathTracer.material, { fastShadows: true }); // tylko przyspieszenie, które nie zmienia obrazu: cień do pierwszej przeszkody
       const { Denoiser } = await import(here('denoise.js')), plain = tracer.renderToCanvasCallback; denoiser = new Denoiser(renderer); noise = new Noise(renderer, tracer._pathTracer); const { Bloom } = await import(here('bloom.js')); bloom = new Bloom(renderer); plainDraw = map => { const q = tracer._quad; q.material.opacity = 1; q.material.map = map; plain(tracer.target, renderer, q); };
@@ -851,6 +865,7 @@ function copyable(full) { // przycisk pod komunikatem, żeby można było wklei�
 }
 const heavy = () => phone && (falls > 0 || model.tris > 2e5 || model.meshes.some(m => first(m.material).transmission)); // ciężka scena na telefonie zaczyna od małych porcji
 async function rebuild(keep) {
+  const build = ++builds; clearTimeout(sharpTimer);
   if (keep !== true) { rescue.clear(); revive = false; falls = 0; spent = seen = 0; }
   neural?.cancel?.(); finished = false; ready = false; if (stopped) stop(false); clearTimeout(sleepTimer); awake(true);
   const id = modeId; put($('rtext'), 'Przygotowuję scenę…'); await tick(); if (!rendering || id !== modeId || !model) return;
@@ -860,10 +875,15 @@ dear = slowest = warm = 0; lately.length = 0; setTiles(heavy() ? 64 : 144); tile
   if (model.mixer) model.mixer.update(0);
   const hid = [mark, gizmo.getHelper()].map(o => [o, o.visible]); hid.forEach(([o]) => { o.visible = false; });
   if (studio.visible) faceStudio(studio, camera, orbit.target);
-  try { denoiser.reset(); noise.setup(cfg.level > 0 || probe?.find, probe?.find ? 0 : cfg.level, cfg.block); noise.reset(); if (probe) probe.eye = frame(camera, probe); if (fadeNow) faded().forEach(m => { m.transparent = true; }); try { delete tracer._pathTracer.material.stratifiedTexture.next; tracer._pathTracer.material.pixelShift.set(probe?.x || 0, probe ? probe.H - probe.y - probe.s : 0); tracer.renderDelay = parts ? 0 : 60; denoiser.views = phone && model.tris > 2e5 ? 12 : 32; if (parts) { if (keep !== true) parts.reset(); parts.cur = null; parts.busy = false; parts.key = ''; parts.tune(tracer._pathTracer); parts.aim(camera, parts.list[0]); } tracer.setScene(scene, parts ? parts.eye : seer()); } finally { faded().forEach(m => { m.transparent = false; }); } aimTracer(); ready = true; } catch (e) { failRender(e); }
+  try { denoiser.reset(); noise.setup(cfg.level > 0 || probe?.find, probe?.find ? 0 : cfg.level, cfg.block); noise.reset(); if (probe) probe.eye = frame(camera, probe); if (fadeNow) faded().forEach(m => { m.transparent = true; }); try { delete tracer._pathTracer.material.stratifiedTexture.next; tracer._pathTracer.material.pixelShift.set(probe?.x || 0, probe ? probe.H - probe.y - probe.s : 0); tracer.renderDelay = parts ? 0 : 60; denoiser.views = phone && model.tris > 2e5 ? 12 : 32; if (parts) { if (keep !== true) parts.reset(); parts.cur = null; parts.busy = false; parts.key = ''; parts.tune(tracer._pathTracer); parts.aim(camera, parts.list[0]); } sharp.setup({ mode: cfg.tex, size: cfg.texel }, model.meshes); tracer.setScene(scene, parts ? parts.eye : seer()); } finally { faded().forEach(m => { m.transparent = false; }); } if (!await sharpen(() => build === builds && rendering && id === modeId)) return; aimTracer(); ready = true; } catch (e) { failRender(e); }
   hid.forEach(([o, v]) => { o.visible = v && !rendering; });
 }
-const tracerCamera = () => { if (rendering && ready) { rescue.clear(); revive = false; if (stopped) stop(false); if (parts) { parts.reset(); parts.moved = performance.now(); spent = 0; return; } denoiser.reset(true); noise.reset(); tracer.updateCamera(); aimTracer(); } };
+// Dokłada ostre tekstury dla obecnego ujęcia. Gdy się nie uda, render idzie dalej na zwykłych.
+async function sharpen(alive) { try { return await sharp.fill(model.meshes, seer(), probe ? probe.s : cfg.w, probe ? probe.s : cfg.h, alive) || !alive(); } catch (e) { console.warn('Tekstury', e); return true; } finally { mixed = true; } }
+function sharpLater() { if (cfg.tex !== 'view') return; clearTimeout(sharpTimer); sharpTimer = setTimeout(() => { if (rendering && ready) resharp(); }, 500); } // nowe ujęcie widzi inne fragmenty tekstur
+async function resharp() { const build = ++builds, id = modeId; ready = false; if (!await sharpen(() => build === builds && rendering && id === modeId)) return; ready = true; again(); }
+const tracerCamera = () => { sharpLater(); again(); };
+const again = () => { if (rendering && ready) { rescue.clear(); revive = false; if (stopped) stop(false); if (parts) { parts.reset(); parts.moved = performance.now(); spent = 0; return; } denoiser.reset(true); noise.reset(); tracer.updateCamera(); aimTracer(); } };
 // changed: coś w scenie jest inne; podgląd rysuje klatkę, render zaczyna od nowa
 function changed(geometry) { touch(); mixed = true; if (!rendering || !tracer) return; clearTimeout(timer); timer = setTimeout(() => { if (rendering) geometry ? rebuild() : ready && (rescue.clear(), revive = false, denoiser.reset(true), noise.reset(), tracer.updateEnvironment(), parts && (parts.reset(), parts.moved = performance.now())); }, 150); }
 
@@ -950,7 +970,14 @@ function aimTracer() { // te same liczby dostaje render i odszumianie
   const R = radius(), f = R ? focusDepth() : 1; denoiser.blur = R ? { radius: R, focus: f } : null;
   for (const t of [tracer._pathTracer, tracer._lowResPathTracer]) Object.assign(t.material.physicalCamera, { bokehSize: R * 2000, focusDistance: f, apertureBlades: 0, apertureRotation: 0, anamorphicRatio: 1 });
 }
-function aim(on) { aiming = on; $('aim-btn').setAttribute('aria-pressed', on); $('aim-btn').textContent = on ? 'Dotknij miejsca na modelu' : 'Wskaż punkt ostrości'; $('stage').classList.toggle('aiming', on); if (on && !+$('blur').value) { $('blur').value = 40; blurUi(); saveLens(); } touch(); }
+function aim(on) { aiming = on; orbit.enableRotate = gizmo.enabled = !on; /* jeden palec prowadzi punkt, dwa nadal przybliżają */ if (!on) dropAim(); $('aim-btn').setAttribute('aria-pressed', on); $('aim-btn').textContent = on ? 'Dotknij modelu lub przeciągnij punkt' : 'Wskaż punkt ostrości'; $('stage').classList.toggle('aiming', on); if (on && !+$('blur').value) { $('blur').value = 40; blurUi(); saveLens(); } touch(); }
+let aimBy = null, aimAt = null; // palec, który prowadzi punkt ostrości, i miejsce czekające na najbliższą klatkę
+function dropAim() { aimBy = aimAt = null; $('stage').classList.remove('leading'); }
+function leadAim() { if (!aimAt || !model) return; const r = canvas.getBoundingClientRect(), h = hitAt((aimAt[0] - r.left) / r.width * 2 - 1, 1 - (aimAt[1] - r.top) / r.height * 2, grounds()); aimAt = null; if (h) { focusOn(h); touch(); } return h; }
+canvas.addEventListener('pointerdown', e => { if (!aiming || rendering) return; if (aimBy !== null || !e.isPrimary) return dropAim(); if (e.button) return; aimBy = e.pointerId; aimAt = [e.clientX, e.clientY]; $('stage').classList.add('leading'); requestAnimationFrame(leadAim); });
+canvas.addEventListener('pointermove', e => { if (e.pointerId !== aimBy) return; if (!aimAt) requestAnimationFrame(leadAim); aimAt = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', e => { if (e.pointerId !== aimBy) return; aimAt = [e.clientX, e.clientY]; if (leadAim()) { aim(false); glowUntil = performance.now() + 2500; } else dropAim(); });
+canvas.addEventListener('pointercancel', e => { if (e.pointerId === aimBy) dropAim(); });
 function blurUi() { const v = +$('blur').value; $('blur-out').textContent = v ? v + '%' : 'wyłączone'; $('s-blur').textContent = v ? 'Rozmycie poza punktem ostrości: ' + v + '%. Zmienisz je w zakładce Kamera.' : ''; }
 $('blur').oninput = () => { blurUi(); glowUntil = performance.now() + 2500; touch(); }; $('blur').onchange = saveLens;
 $('aim-btn').onclick = () => aim(!aiming);
@@ -1489,12 +1516,11 @@ $('loop').onchange = e => { if (model?.action) model.action.setLoop(e.target.che
 $('seek').oninput = e => { const a = model?.action; if (!a) return; model.playing = false; a.paused = false; a.enabled = true; a.play(); a.time = e.target.value * a.getClip().duration * 0.9999; model.mixer.update(0); animUi(); marker(); changed(true); };
 
 let downAt = null; const ray = new THREE.Raycaster();
-canvas.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerdown', e => { downAt = aiming ? null : [e.clientX, e.clientY]; });
 canvas.addEventListener('pointerup', e => {
   if (rendering) return;
-  if (!model || !downAt || gizmo.dragging || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > (aiming ? 14 : 4)) return;
+  if (!model || !downAt || gizmo.dragging || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
   const r = canvas.getBoundingClientRect(); ray.ndc = new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2); ray.setFromCamera(ray.ndc, camera);
-  if (aiming) { const h = hitAt(ray.ndc.x, ray.ndc.y, grounds()); if (h) { focusOn(h); aim(false); glowUntil = performance.now() + 2500; } return; }
   const hit = ray.intersectObjects(model.meshes.filter(m => m.visible), false)[0]; select(hit ? hit.object : null);
   document.querySelector('#parts [aria-pressed=true]')?.scrollIntoView({ block: 'nearest' });
 });
@@ -1545,4 +1571,4 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
 
 lensUi(); blurUi(); lightList(); recallScene(); lightUi(); applyScene(); resize(); requestAnimationFrame(draw); comeBack();
 export { load, openFiles, setMode, look, select, assign, startClip }; // do testów
-export const state = () => ({ shade, gizmo, noise, probe, neural, netOff, denoiser, cfg, parts, spent, optic, focusPoint, focusDepth, radius, views, model, tracer, rendering, ready, scene, camera, renderer, awake: isAwake(), lens, spot, zoom, load: { tilesPerFrame, tiles: tracer?.tiles.x }, stopped });
+export const state = () => ({ shade, gizmo, noise, probe, neural, netOff, denoiser, cfg, sharp, parts, spent, optic, focusPoint, focusDepth, radius, views, model, tracer, rendering, ready, scene, camera, renderer, awake: isAwake(), lens, spot, zoom, load: { tilesPerFrame, tiles: tracer?.tiles.x }, stopped });
