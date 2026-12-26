@@ -25,7 +25,7 @@ export class Parts {
     // Średnia próbek jest w pełnej precyzji: przy setkach próbek kolejna zmienia ją o mniej, niż widzi połówkowa, więc szum przestawałby maleć.
     const map = (data, type) => new THREE.DataTexture(data, this.w, this.h, THREE.RGBAFormat, type); this.map = map(null, THREE.FloatType); this.thin = map(null, THREE.HalfFloatType); this.reset();
   }
-  reset() { this.id++; this.grid?.dispose(); this.grid = null; /* siatka kawałków z pomiarem szumu, noise.js */ this.pace = 1000; /* ms na próbkę jednej części */ this.final = ''; /* przy jakich próbkach obraz przeszedł przez sieć */ this.cur = null; this.busy = false; this.job = null; this.look = null; this.stale = false; this.nextAll = 0; this.glow = null; for (const p of this.list) Object.assign(p, { n: 0, mean: null, done: null, old: null, oldN: 0, clean: false }); }
+  reset() { this.id++; this.shown = 0; this.grid?.dispose(); this.grid = null; /* siatka kawałków z pomiarem szumu, noise.js */ this.pace = 1000; /* ms na próbkę jednej części */ this.final = ''; /* przy jakich próbkach obraz przeszedł przez sieć */ this.cur = null; this.busy = false; this.job = null; this.look = null; this.stale = false; this.nextAll = 0; this.glow = null; for (const p of this.list) Object.assign(p, { n: 0, mean: null, done: null, old: null, oldN: 0, clean: false }); }
   // Ta sama próbka ma w każdej części te same liczby losowe. Przy małej liczbie próbek przypadek lekko rozjaśnia
   // albo przyciemnia cały obraz; gdyby każda część losowała osobno, byłoby widać granice.
   tune(pt) {
@@ -53,6 +53,8 @@ export class Parts {
   whole(max, now = 0) { const all = this.W * this.H; let s = 0; for (const p of this.list) s += p.iw * p.ih / all * (p.n >= max || p.clean ? 1 : this.grid ? 0 : Math.min(1, (p === this.cur ? Math.max(p.n, now) : p.n) / max)); return s; }
   // Ile próbek ma cały obraz: tyle, ile część policzona najsłabiej. ahead: jaka część obrazu ma już następną próbkę.
   get least() { const on = this.list.filter(p => !p.clean); return Math.min(...(on.length ? on : this.list).map(p => p.n)); }
+  // Licznik na pasku: średnia z części, które się jeszcze liczą, razem z bieżącą. Najsłabsza część stoi w miejscu, dopóki nie wróci jej kolej.
+  passes(now) { const on = this.list.filter(p => !p.clean); if (on.length) this.shown = Math.max(this.shown, Math.floor(on.reduce((s, p) => s + (p === this.cur ? Math.max(p.n, now) : p.n), 0) / on.length)); return this.shown; }
   get ahead() { const m = this.least; let s = 0; for (const p of this.list) if (p.n > m) s += p.iw * p.ih; return s / (this.W * this.H); }
   upload(data) { const map = data instanceof Float32Array ? this.map : this.thin; map.image.data = data; map.needsUpdate = true; return map; }
   load(p, pt) { // wkłada zapamiętane próbki do bufora renderu
